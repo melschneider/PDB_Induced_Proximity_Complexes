@@ -15,7 +15,7 @@ conda install environment.yml
 
 ## Usage
 1. Activate the environment.
-2. Run the Jupyter notebook `src/PDB_induced_proximity_complexes.ipynb`.
+2. Run the Jupyter notebook `src/PDB_induced_proximity_complexes.ipynb`.  
    Follow the instructions in the notebook to construct and analyze the database.
    The final database will be saved in the `output/` directory.
    You can adjust the parameters in the notebook to customize the database construction and analysis.
