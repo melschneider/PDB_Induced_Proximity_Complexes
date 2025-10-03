@@ -1,0 +1,23 @@
+{
+  "dependencies": {
+    "python": "3.11",
+    "openpyxl": "*",
+    "glob2": "*",
+    "pathlib": "*",
+    "numpy": "*",
+    "pandas": "*",
+    "scipy": "*",
+    "prody": "*",
+    "biopython": "*",
+    "matplotlib": "*",
+    "seaborn": "*",
+    "plotly": "*",
+    "networkx": "*",
+    "jupyter": "*",
+    "jupyterlab": "*",
+    "ipykernel": "*",
+    "pip": {
+      "ipython_genutils": "*"
+    }
+  }
+}
