@@ -1,7 +1,7 @@
 # PDB_Induced_Proximity_Complexes
 
 ## Description
-The repo provides the code to construct your own database of induced proximity complexes (based on public PDB data) and analyse diverse properties. This includes ternary complexes of molecular glues and PROTACs.
+This repo provides the code to construct your own database of induced proximity complexes (based on public PDB data) and analyse diverse properties. This includes ternary complexes of molecular glues and PROTACs.
 
 ## Installation
 A) using `uv`:
