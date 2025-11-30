@@ -1,8 +1,9 @@
 # additional directories and files to ignore
-output/
+outputs/
 .idea/
 .vscode/
 .DS_Store
+.qodo
 
 # Git ignore file for Python projects
 

@@ -1,14 +1,15 @@
-name: E3MolGlueStructures
+name: induced-proximity-db
 channels:
   - conda-forge
   - bioconda
 dependencies:
-  - python==3.11 # <= 3.8 for openbabel version
+  - python==3.11
   - openpyxl
   - glob2
   - pathlib
   - numpy
   - pandas
+  - pickle
   - scipy
   - prody
   - biopython
@@ -19,13 +20,8 @@ dependencies:
   - jupyter
   - jupyterlab
   - ipykernel
+  - papermill # for running notebooks programmatically
 #  - scikit-learn
   - pip
-#  - hhsuite # required for neurosnap
-#  - mmseqs2 # for MSAs
-#  - openbabel==3.1.0 # needs to be the same version as python bindings below
   - pip:
       - ipython_genutils
-#      - openbabel==3.1.0 # for python bindings
-#      - plip
-#      - neurosnap

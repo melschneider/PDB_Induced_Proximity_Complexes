@@ -371,7 +371,7 @@ def add_per_residue_values_and_sums(
                             solv_sum_map[key] = sum(per_res_solv)
 
                         total_matched_res += matched_count_local
-                    # else: all zeros / no PISA data -> skip (keeps output compact)
+                    # else: all zeros / no PISA data -> skip (keeps outputs compact)
 
         # Append per-row outputs (empty dicts if nothing found)
         out_asa_per_res.append(asa_per_res_map or {})
