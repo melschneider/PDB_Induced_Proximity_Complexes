@@ -9,7 +9,7 @@ dependencies:
   - pathlib
   - numpy
   - pandas
-  - pickle
+  - #pickle
   - scipy
   - prody
   - biopython
@@ -25,3 +25,4 @@ dependencies:
   - pip
   - pip:
       - ipython_genutils
+      - pickle

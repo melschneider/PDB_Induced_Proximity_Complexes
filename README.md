@@ -125,10 +125,12 @@ properties of ternary complexes, facilitating insights into their potential appl
 
 ## Notebook: `dataset_analysis`
 
-**Objective:** Analyze the final datasets to extract meaningful insights.
+**Objective:** Analyze the final datasets to extract meaningful insights.  
 **How:**
- - Count and visualize the occurrences of UniProt accessions in the dataset.
  - Analyze the distribution of experimental methods, deposition years, and assembly types.
+ - Plots ligand frequency vs. molecular weight.
+ - Investigates interacting residues of anchored_protein_P1 and recruited_protein_P2 (histograms, scatter plots, with UniProt annotations)
+ - Provides protein-ligand network diagrams.
 
 **Why:** This step provides a comprehensive overview of the dataset and highlights key trends and patterns.
 
@@ -184,4 +186,5 @@ Examples include filtering by specific UniProt names or creating subsets based o
  - Keyword searches (e.g., "glue", "PROTAC", "degrad") are performed using the PDB API.
  - The overlap between the keyword search results and the curated dataset is analyzed.  
 
-**Why:** This step validates the workflow by demonstrating its ability to capture relevant entries that might be missed by simple keyword searches.
+**Why:** This step validates the workflow by demonstrating its ability to capture relevant entries that might be missed 
+by simple keyword searches or result in false positives.
