@@ -11,7 +11,7 @@ dependencies:
   - pandas
   - #pickle
   - scipy
-  - prody
+  - #prody
   - biopython
   - matplotlib # plotting
   - seaborn # plotting

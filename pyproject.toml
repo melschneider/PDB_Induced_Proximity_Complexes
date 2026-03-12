@@ -1,0 +1,24 @@
+[project]
+name = "induced-proximity-db"
+version = "1.0.0"
+requires-python = ">=3.11"
+
+dependencies = [
+  "openpyxl",
+  "glob2",
+  "pathlib",
+  "numpy",
+  "pandas",
+  "scipy",
+  "biopython",
+  "matplotlib",
+  "seaborn",
+  "plotly",
+  "networkx",
+  "jupyter",
+  "jupyterlab",
+  "ipykernel",
+  "papermill",
+  "pip",
+  "ipython_genutils"
+]
