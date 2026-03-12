@@ -129,7 +129,7 @@ PROTAC-like assemblies) derived exclusively from PDBe resources.
 ---
 
 ## Implementation notes & reminders
-- **Only PDBe resources are used in the executed pipeline**: PDBe Solr/search and PDBe Graph API (binding site and compound endpoints) are the sources of truth for retrieval and validation.  
+- **PDBe and UniProt resources are used in the executed pipeline**: PDBe Solr/search and PDBe Graph API (binding site and compound endpoints) are the sources of truth for retrieval and validation.  
 - Example ligand-weight ranges used in the notebook are 200–600 Da and 700–1700 Da; these are illustrative and can be adjusted by the user.
 - The decisive rule for retaining an entry is **ligand instance bridging** (same `boundMoleculeId` contacting at least two distinct protein entities in the same PDB entry).
 - Run PDBe Graph API queries only on the filtered candidate set to save time and API usage.

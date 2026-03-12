@@ -4,6 +4,13 @@ outputs/
 .vscode/
 .DS_Store
 .qodo
+.env
+*.chat
+nbi.mcp.temp.json
+.gitattributes
+notebooks/PDB_induced_proximity_ternary_complexes-Copy1.ipynb
+notebooks/PDB_induced_proximity_ternary_complexes-copy2.ipynb
+notebooks/PDB_ternary_complexes_MGDs_PROTACs.ipynb
 
 # Git ignore file for Python projects
 
@@ -214,3 +221,5 @@ cython_debug/
 marimo/_static/
 marimo/_lsp/
 __marimo__/
+# Ignore secrets in '.env'
+.env
