@@ -25,7 +25,7 @@ class PDBConservationRetriever:
             max_workers: Maximum number of concurrent API requests
             delay: Delay between requests to avoid overwhelming the API
         """
-        self.base_url = "https://www.ebi.ac.uk/pdbe/graph-api/pdb/sequence_conservation"
+        self.base_url = "https://www.ebi.ac.uk/pdbe/api/v2/pdb/sequence_conservation"
         self.max_workers = max_workers
         self.delay = delay
         self.session = requests.Session()
@@ -35,18 +35,23 @@ class PDBConservationRetriever:
         })
 
     # ---------------------------
-    # Parsing helpers (updated)
+    # Parsing helpers
     # ---------------------------
-    def parse_valid_entities(self, valid_entities_str: str) -> Dict[str, str]:
+    def parse_valid_entities(self, valid_entities_str) -> Dict[str, str]:
         """
-        Parse the valid_entity_sequences column (stringified dict) into a dictionary.
+        Parse the valid_entity_sequences column into a dictionary.
+        Handles both already-parsed dicts (in-memory DataFrames) and
+        stringified dicts (DataFrames loaded from CSV).
         """
+        # Already a dict (in-memory DataFrame — no CSV round-trip)
+        if isinstance(valid_entities_str, dict):
+            return valid_entities_str
         try:
             if pd.isna(valid_entities_str) or valid_entities_str == '':
                 return {}
             return ast.literal_eval(valid_entities_str)
         except (ValueError, SyntaxError) as e:
-            # logger.warning(f"Failed to parse valid entities: {valid_entities_str}. Error: {e}")
+            logger.warning(f"Failed to parse valid entities: {valid_entities_str}. Error: {e}")
             return {}
 
     def parse_binding_sites(self, residues_involvement: Any) -> Dict[str, List[str]]:
@@ -165,7 +170,7 @@ class PDBConservationRetriever:
         }
 
     # ---------------------------
-    # Row processing (updated)
+    # Row processing
     # ---------------------------
     def process_single_entry(self, row_data: Tuple) -> Dict:
         """
@@ -229,7 +234,7 @@ class PDBConservationRetriever:
         return result
 
     # ---------------------------
-    # DataFrame enrichment (updated to dict outputs)
+    # DataFrame enrichment
     # ---------------------------
     def enrich_dataframe_with_conservation(self, df: pd.DataFrame) -> pd.DataFrame:
         """
@@ -294,9 +299,9 @@ class PDBConservationRetriever:
                 avg_dict[binding_key] = stats['avg_binding_site_conservation']
                 max_dict[binding_key] = stats['max_binding_site_conservation']
                 high_dict[binding_key] = stats['highly_conserved_binding_residues']
-                detail_dict[binding_key] = binding_data  # already a dict
+                detail_dict[binding_key] = binding_data  # full detail for this binding site
 
-            df_enriched.at[idx, 'entities_with_conservation'] = result['entities_processed']  # dict
+            df_enriched.at[idx, 'entities_with_conservation'] = result['entities_processed']
             df_enriched.at[idx, 'avg_binding_conservation_per_entity'] = avg_dict
             df_enriched.at[idx, 'max_binding_conservation_per_entity'] = max_dict
             df_enriched.at[idx, 'highly_conserved_binding_residues_per_entity'] = high_dict
