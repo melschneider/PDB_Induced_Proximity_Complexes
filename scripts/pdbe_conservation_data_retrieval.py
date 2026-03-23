@@ -6,6 +6,9 @@ from typing import Dict, List, Tuple, Optional, Any
 import ast
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import logging
+from requests.adapters import HTTPAdapter
+from threading import Lock, Semaphore
+
 
 # Set up logging
 logging.basicConfig(level=logging.INFO)
@@ -28,11 +31,58 @@ class PDBConservationRetriever:
         self.base_url = "https://www.ebi.ac.uk/pdbe/api/v2/pdb/sequence_conservation"
         self.max_workers = max_workers
         self.delay = delay
+        self._cache: Dict[str, Optional[Dict]] = {}
+        self._cache_lock = Lock()
+        self._rate_semaphore = Semaphore(max_workers)
+        self._last_request_time = 0.0
+        self._rate_lock = Lock()
         self.session = requests.Session()
         self.session.headers.update({
             'User-Agent': 'PDB-Conservation-Retriever/1.0',
             'Accept': 'application/json'
         })
+        
+        # Match pool size to worker count to avoid "Connection pool is full" warnings
+        adapter = HTTPAdapter(
+            pool_connections=max_workers,
+            pool_maxsize=max_workers,
+            max_retries=3
+        )
+        self.session.mount("https://", adapter)
+        self.session.mount("http://", adapter)
+
+    def _rate_limited_get(self, url: str) -> requests.Response:
+        with self._rate_semaphore:
+            with self._rate_lock:
+                elapsed = time.monotonic() - self._last_request_time
+                wait = self.delay - elapsed
+                if wait > 0:
+                    time.sleep(wait)
+                self._last_request_time = time.monotonic()
+            return self.session.get(url, timeout=30)
+        
+    def _prefetch_unique_entities(self, df: pd.DataFrame):
+        pairs = set()
+        for _, row in df.iterrows():
+            entities = self.parse_valid_entities(row['valid_entity_sequences'])
+            binding_sites = self.parse_binding_sites(row['residues_involvement'])
+            for key in binding_sites:
+                try:
+                    entity_id, _ = [p.strip() for p in key.split(' - ', 1)]
+                    if entity_id in entities:
+                        pairs.add((row['pdb_id'].lower(), entity_id))
+                except ValueError:
+                    continue
+
+        logger.info(f"Pre-fetching {len(pairs)} unique (pdb_id, entity_id) pairs...")
+        with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
+            futures = {
+                executor.submit(self.fetch_conservation_data, pdb_id, entity_id): (pdb_id, entity_id)
+                for pdb_id, entity_id in pairs
+            }
+            for future in as_completed(futures):
+                future.result()
+        logger.info("Pre-fetching complete.")
 
     # ---------------------------
     # Parsing helpers
@@ -105,21 +155,27 @@ class PDBConservationRetriever:
         """
         Fetch conservation data for a specific PDB entry and entity.
         """
+        cache_key = f"{pdb_id.lower()}:{entity_id}"
+
+        with self._cache_lock:
+            if cache_key in self._cache:
+                return self._cache[cache_key]
+
         url = f"{self.base_url}/{pdb_id.lower()}/{entity_id}"
         try:
-            time.sleep(self.delay)  # Rate limiting
-            response = self.session.get(url, timeout=30)
-            if response.status_code == 200:
-                return response.json()
-            elif response.status_code == 404:
+            response = self._rate_limited_get(url)
+            result = response.json() if response.status_code == 200 else None
+            if response.status_code == 404:
                 logger.info(f"No conservation data found for {pdb_id}:{entity_id}")
-                return None
-            else:
+            elif response.status_code not in (200, 404):
                 logger.warning(f"API request failed for {pdb_id}:{entity_id}. Status: {response.status_code}")
-                return None
         except requests.exceptions.RequestException as e:
             logger.error(f"Request failed for {pdb_id}:{entity_id}. Error: {e}")
-            return None
+            result = None
+
+        with self._cache_lock:
+            self._cache[cache_key] = result
+        return result
 
     def calculate_binding_site_conservation(self, conservation_data: Dict,
                                             binding_residues: List[str]) -> Dict:
@@ -256,6 +312,7 @@ class PDBConservationRetriever:
             - detailed_conservation_data: {"<entity> - <bm>": {...}}
         """
         logger.info(f"Processing {len(df)} entries for conservation data...")
+        self._prefetch_unique_entities(df)
 
         row_data = [
             (idx, row['pdb_id'], row['valid_entity_sequences'], row['residues_involvement'])
@@ -274,38 +331,27 @@ class PDBConservationRetriever:
                 except Exception as e:
                     logger.error(f"Error processing entry: {e}")
 
-        results.sort(key=lambda x: x['index'])
-
         df_enriched = df.copy()
-        df_enriched['conservation_data_available'] = False
-        df_enriched['entities_with_conservation'] = None
-        df_enriched['avg_binding_conservation_per_entity'] = None
-        df_enriched['max_binding_conservation_per_entity'] = None
-        df_enriched['highly_conserved_binding_residues_per_entity'] = None
-        df_enriched['detailed_conservation_data'] = None
 
-        for result in results:
-            idx = result['index']
-            df_enriched.at[idx, 'conservation_data_available'] = result['conservation_data_retrieved']
+        records = {r['index']: r for r in results}
 
-            # Build per-key dictionaries
-            avg_dict: Dict[str, Optional[float]] = {}
-            max_dict: Dict[str, Optional[float]] = {}
-            high_dict: Dict[str, int] = {}
-            detail_dict: Dict[str, Dict] = {}
+        avail_col, ent_col, avg_col, max_col, high_col, detail_col = [], [], [], [], [], []
+        for i in df_enriched.index:
+            r = records[i]
+            bsc = r['binding_site_conservation']
+            avail_col.append(r['conservation_data_retrieved'])
+            ent_col.append(r['entities_processed'])
+            avg_col.append({k: v['conservation_stats']['avg_binding_site_conservation'] for k, v in bsc.items()})
+            max_col.append({k: v['conservation_stats']['max_binding_site_conservation'] for k, v in bsc.items()})
+            high_col.append({k: v['conservation_stats']['highly_conserved_binding_residues'] for k, v in bsc.items()})
+            detail_col.append(bsc)
 
-            for binding_key, binding_data in result['binding_site_conservation'].items():
-                stats = binding_data['conservation_stats']
-                avg_dict[binding_key] = stats['avg_binding_site_conservation']
-                max_dict[binding_key] = stats['max_binding_site_conservation']
-                high_dict[binding_key] = stats['highly_conserved_binding_residues']
-                detail_dict[binding_key] = binding_data  # full detail for this binding site
-
-            df_enriched.at[idx, 'entities_with_conservation'] = result['entities_processed']
-            df_enriched.at[idx, 'avg_binding_conservation_per_entity'] = avg_dict
-            df_enriched.at[idx, 'max_binding_conservation_per_entity'] = max_dict
-            df_enriched.at[idx, 'highly_conserved_binding_residues_per_entity'] = high_dict
-            df_enriched.at[idx, 'detailed_conservation_data'] = detail_dict
+        df_enriched['conservation_data_available'] = avail_col
+        df_enriched['entities_with_conservation'] = ent_col
+        df_enriched['avg_binding_conservation_per_entity'] = avg_col
+        df_enriched['max_binding_conservation_per_entity'] = max_col
+        df_enriched['highly_conserved_binding_residues_per_entity'] = high_col
+        df_enriched['detailed_conservation_data'] = detail_col
 
         logger.info(f"Successfully processed {sum(df_enriched['conservation_data_available'])} entries with conservation data")
         return df_enriched
