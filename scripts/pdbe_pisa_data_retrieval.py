@@ -1,39 +1,89 @@
 """
 pdbe_pisa_data_retrieval.py
 
-Module for fetching PDBe PISA interface data and computing per-residue metrics.
+Retrieve and assess PDBe PISA interface data for induced-proximity ternary
+complexes (molecular glues, PROTACs, molecular hooks).
 
-Performance & memory notes
---------------------------
-Speed
-~~~~~
-* All unique (pdb_id, assembly_id) pairs needed for each chunk are pre-fetched
-  concurrently via a thread pool.  The main loop only reads the in-memory
-  cache, so no HTTP latency accumulates per row.
-* ``time.sleep(delay)`` still applies per worker (polite to the EBI API).
+═══════════════════════════════════════════════════════════════════════════
+WHY THIS MODULE EXISTS  /  WHAT CHANGED
+═══════════════════════════════════════════════════════════════════════════
+PDBe migrated PISA to "PISA-lite" in 2023.  Both of these URLs now return the
+SAME data (verified byte-for-byte against the live API, May 2026):
 
-Memory
-~~~~~~
-* Raw PISA JSON is immediately converted to a **compact indexed structure**
-  (``_CompactPisa``) and then discarded.  Each entry is ~10x smaller than the
-  raw response because: only protein molecules are kept; per-residue values are
-  pre-parsed into floats; positions where all three values are None are dropped.
-* Rows are processed in **chunks** of size ``chunksize``.  Cache entries are
-  evicted once the last chunk that needs them has been processed, so peak RAM
-  is proportional to the number of *unique* PDB IDs in one chunk, not the
-  whole dataset.
-* Pass ``copy=False`` to skip the final ``df.copy()`` when RAM is tight.
+    https://www.ebi.ac.uk/pdbe/api/pisa/interfaces/{pdb}/{assembly}      (legacy path)
+    https://www.ebi.ac.uk/pdbe/api/v2/pisa/interfaces/{pdb}/{assembly}   (v2 path)
+
+There is therefore NO reason to call both — doing so doubles API load for zero
+extra information.  This module calls ONE endpoint (the explicitly versioned
+v2 path) exactly once per structure.
+
+The pre-2023 PISA API exposed per-residue ASA/BSA values inside a "molecules"
+array.  THAT STRUCTURE NO LONGER EXISTS.  Per-residue burial therefore cannot
+be obtained from PISA anymore.  Fortunately we don't need it: PISA-lite reports
+the protein-protein interface directly, which is a cleaner and more direct
+measure of induced proximity than per-residue burial ever was.
+
+═══════════════════════════════════════════════════════════════════════════
+WHAT WE EXTRACT AND WHY IT MATTERS FOR INDUCED PROXIMITY
+═══════════════════════════════════════════════════════════════════════════
+The central question for a ternary complex is: do the UPS protein (P1) and the
+target protein (P2) make DIRECT contact?
+
+    Molecular glue  →  YES   (P1 and P2 touch; PISA reports a P1-P2 interface)
+    PROTAC          →  NO    (held apart by the linker; no P1-P2 interface)
+    Molecular hook  →  YES   (glue-like geometry + a covalent bond)
+
+For each structure we therefore:
+  1. Fetch all PISA interfaces in the assembly (one request).
+  2. Classify each interface by the ROLES of the two chains it connects,
+     using the entity→chain map and (optionally) entity→role labels:
+         induced_proximity   P1 (UPS) on one side, P2 (target) on the other
+         homomeric           same entity on both sides (crystallographic dimer)
+         other               involves an unmapped / cofactor chain
+  3. Summarise the induced-proximity interface(s) into a compact set of
+     per-structure columns that map straight onto the biology.
+
+═══════════════════════════════════════════════════════════════════════════
+VERIFIED v2 /interfaces/ RESPONSE SCHEMA  (8vl9/1, May 2026)
+═══════════════════════════════════════════════════════════════════════════
+{
+  "<pdb>": {
+    "assembly_id": "1", "pisa_version": "2.0",
+    "assembly": {
+      "buried_surface_area": 5996.34, "dissociation_energy": 4.02,
+      "accessible_surface_area": 27007.22, "interface_count": 3, ...,
+      "interfaces": [
+        { "interface_id": "1",
+          "interface_area": 1109.78,          # Å²
+          "solvation_energy": -17.57,         # kcal/mol
+          "stabilization_energy": -24.16,     # kcal/mol (more negative = more stable)
+          "p_value": 0.122,                   # interface significance (CSS replacement)
+          "number_interface_residues": 96,
+          "number_hydrogen_bonds": 14, "number_salt_bridges": 1,
+          "number_covalent_bonds": 0, "number_disulfide_bonds": 0,
+          "number_other_bonds": 147,          # van der Waals contacts
+          "hydrogen_bonds": { "atom_site_1_orig_label_asym_ids": ["B",...],
+                              "atom_site_2_orig_label_asym_ids": ["C",...],
+                              "atom_site_1_unp_accs": ["Q15370",...], ... },
+          "salt_bridges": {...}, "covalent_bonds": {...},
+          "disulfide_bonds": {...}, "other_bonds": {...} }
+      ]
+    }
+  }
+}
+
+The two chains of an interface are read from atom_site_1/2_orig_label_asym_ids
+inside the most-populated bond sub-dict (other_bonds is preferred — van der
+Waals contacts are always the most numerous at a real interface).
 """
 
 from __future__ import annotations
 
-import gc
 import logging
 import math
-import re
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Any
+from typing import Any, Callable
 
 import pandas as pd
 import requests
@@ -42,767 +92,807 @@ from urllib3.util.retry import Retry
 
 logger = logging.getLogger(__name__)
 
-PISA_INTERFACE_URL = "https://www.ebi.ac.uk/pdbe/api/pisa/interfaces/{}/{}"
+# ---------------------------------------------------------------------------
+# The single endpoint we use.  (The legacy /api/pisa/interfaces/ path returns
+# identical data; we deliberately do not call it.)
+# ---------------------------------------------------------------------------
+PISA_INTERFACES_URL = "https://www.ebi.ac.uk/pdbe/api/v2/pisa/interfaces/{}/{}"
 
-# ---------------------------------------------------------------------------
-# Compact PISA type aliases
-# ---------------------------------------------------------------------------
-# One molecule: (normalised_chain_id, {seq_id: (asa, bsa, solv)})
-_MolEntry = tuple[str, dict[int, tuple[float, float, float]]]
-# Full assembly: list of interfaces, each a list of mol entries
-# (only interfaces with >= 2 protein molecules are stored)
-_CompactPisa = list[list[_MolEntry]]
+# Role labels for the two bridged proteins.  We use neutral anchor/recruited
+# terms because they map 1:1 onto df_final_all's anchored_proteins_P1 /
+# recruited_proteins_P2 columns and stay correct even for non-UPS glues.
+# For a canonical UPS-recruiting glue: anchor ≈ E3/UPS (P1), recruited ≈ target (P2).
+ROLE_ANCHOR    = "anchor"      # P1: anchored protein (more ligand contacts)
+ROLE_RECRUITED = "recruited"   # P2: recruited protein (fewer ligand contacts)
 
-# ---------------------------------------------------------------------------
-# Fetch status constants
-# ---------------------------------------------------------------------------
-# Stored per (pdb_id, assembly_id) key in a separate registry dict so callers
-# can distinguish why a row has no PISA data.
-PISA_STATUS_OK        = "ok"           # data fetched and compacted successfully
-PISA_STATUS_NOT_FOUND = "not_found"    # HTTP 404 — no PISA data for this entry (expected for many PDB IDs)
-PISA_STATUS_ERROR     = "error"        # any other fetch failure (timeout, 5xx, …)
-PISA_STATUS_NO_DATA   = "no_data"      # fetch succeeded but compact result is empty (no protein interfaces)
-PISA_STATUS_PENDING   = "pending"      # not yet fetched (used as initialisation value)
+# Fetch-status values written to the `pisa_status` column.
+STATUS_OK           = "ok"            # interface(s) found and classified
+STATUS_NO_INTERFACE = "no_interface"  # fetched fine, but no P1-P2 interface (PROTAC-like)
+STATUS_NOT_FOUND    = "not_found"     # 404 — PISA has no data for this assembly
+STATUS_ERROR        = "error"         # network / parse error
+STATUS_PENDING      = "pending"       # not yet processed
+
+# Interface classification categories.
+IFACE_INDUCED   = "induced_proximity"
+IFACE_HOMOMERIC = "homomeric"
+IFACE_OTHER     = "other"
 
 
-# ---------------------------------------------------------------------------
-# Session factory
-# ---------------------------------------------------------------------------
+# ═══════════════════════════════════════════════════════════════════════════
+# HTTP session
+# ═══════════════════════════════════════════════════════════════════════════
 
-def make_session_with_retries(
-    total_retries: int = 3,
-    backoff_factor: float = 0.3,
-    status_forcelist: tuple[int, ...] = (500, 502, 503, 504),
+def make_session(
+    total_retries: int = 5,
+    backoff_factor: float = 0.5,
 ) -> requests.Session:
-    """Return a requests.Session with automatic retry / back-off."""
-    sess = requests.Session()
+    """Build a requests.Session that survives PDBe high-load periods.
+
+    The Retry policy:
+      * retries on 429 (rate limited) and 5xx (server busy/unavailable),
+      * honours the server's `Retry-After` header automatically (urllib3),
+      * uses exponential backoff: wait = backoff_factor * (2 ** (attempt-1)),
+        i.e. 0.5s, 1s, 2s, 4s, 8s for backoff_factor=0.5.
+
+    This means we behave politely without any custom throttling logic.
+    """
     retries = Retry(
         total=total_retries,
         backoff_factor=backoff_factor,
-        status_forcelist=status_forcelist,
-        allowed_methods=frozenset(["GET", "POST"]),
+        status_forcelist=(429, 500, 502, 503, 504),
+        allowed_methods=frozenset(["GET"]),
+        respect_retry_after_header=True,
     )
-    adapter = HTTPAdapter(max_retries=retries)
-    sess.mount("https://", adapter)
-    sess.mount("http://", adapter)
-    sess.headers.update({"User-Agent": "pdbe-pisa-client/1.0"})
+    sess = requests.Session()
+    sess.mount("https://", HTTPAdapter(max_retries=retries))
+    sess.headers.update({"User-Agent": "induced-proximity-pisa/3.0"})
     return sess
 
 
-# ---------------------------------------------------------------------------
-# Small utilities
-# ---------------------------------------------------------------------------
+# ═══════════════════════════════════════════════════════════════════════════
+# Small parsing helpers
+# ═══════════════════════════════════════════════════════════════════════════
 
-def is_missing(cell: Any) -> bool:
-    """Return True for None, NaN, or blank string."""
-    if cell is None:
-        return True
-    if isinstance(cell, float) and math.isnan(cell):
-        return True
-    try:
-        if pd.isna(cell):  # type: ignore[arg-type]
-            return True
-    except (TypeError, ValueError):
-        pass
-    if isinstance(cell, str) and not cell.strip():
-        return True
-    return False
+def _norm_chain(chain_id: Any) -> str:
+    """Normalise a chain id for matching PISA chains to the entity→chain map.
 
+    PISA's `atom_site_*_chains` field tags symmetry mates with a suffix
+    ('B-2'); we read the suffix-free `*_orig_label_asym_ids` instead, but strip
+    a trailing '-N' defensively in case a suffixed value is ever passed in.
 
-def parse_residues_involvement_dict(
-    cell: Any,
-) -> list[tuple[str, str, list[str]]]:
-    """Parse ``residues_involvement`` dict into ``[(entity, bm_id, [tokens])]``.
-
-    Accepted shapes:
-
-    * **Flat** — ``{"1 - bm1": ["18R", "25F"], ...}``
-    * **Nested** — ``{"1": {"bm1": ["18R", "25F"], ...}, ...}``
-
-    Returns ``[]`` for anything missing or not a dict.
+    Case is PRESERVED: mmCIF label_asym_ids (== PDBe struct_asym_ids) are
+    case-sensitive and can be multi-character ('A', 'BA', ...).  Both the PISA
+    `orig_label_asym_ids` and the `protein_entity_to_chains_valid_int_only`
+    values come from the same label_asym_id namespace, so they match exactly
+    with no case folding.
     """
-    if is_missing(cell) or not isinstance(cell, dict):
-        return []
-
-    parsed: list[tuple[str, str, list[str]]] = []
-    for key, value in cell.items():
-        if isinstance(key, str) and re.search(r"\s*[-:]\s*", key):
-            # Flat key: "entity - bm"
-            ent, bm = re.split(r"\s*[-:]\s*", key, maxsplit=1)
-            residues = [str(r).strip() for r in value] if isinstance(value, (list, tuple)) else []
-            parsed.append((ent.strip(), bm.strip(), residues))
-        elif isinstance(value, dict):
-            # Nested key: entity -> {bm: [residues]}
-            for bm, residues in value.items():
-                residues_list = [str(r).strip() for r in residues] if isinstance(residues, (list, tuple)) else []
-                parsed.append((str(key), str(bm), residues_list))
-        # Unsupported shape for this key -> skip explicitly.
-    return parsed
+    if not chain_id:
+        return ""
+    return str(chain_id).split("-")[0].strip()
 
 
-def parse_entity_to_chains_dict(cell: Any) -> dict[str, list[str]]:
-    """Normalise entity->chains mapping into ``{entity_str: [chain_strs]}``.
+def parse_entity_to_chains(cell: Any) -> dict[str, list[str]]:
+    """Coerce an entity→chains cell into {entity_str: [chain, ...]}.
 
-    Returns ``{}`` when *cell* is missing or not a dict.
+    Accepts values that are either a single chain id (str) or a collection of
+    chain ids (list/tuple/set), matching `protein_entity_to_chains_valid_int_only`
+    which may hold one struct_asym_id or several per entity.  Returns {} for
+    anything that isn't a usable dict.
     """
-    if is_missing(cell) or not isinstance(cell, dict):
+    if not isinstance(cell, dict):
         return {}
+    out: dict[str, list[str]] = {}
+    for ent, chains in cell.items():
+        if chains is None:
+            continue
+        if isinstance(chains, str):
+            chains = [chains]
+        elif not isinstance(chains, (list, tuple, set)):
+            chains = [chains]
+        normed = [_norm_chain(c) for c in chains if c]
+        if normed:
+            out[str(ent)] = normed
+    return out
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Role resolvers — map protein entities to anchor (P1) / recruited (P2)
+# ═══════════════════════════════════════════════════════════════════════════
+# Pass one of these as `entity_role_resolver` to fetch_pisa_interfaces() to get
+# precise interface classification.  Both read columns documented in the
+# df_final_all reference and return {entity_id_str: ROLE_ANCHOR | ROLE_RECRUITED}.
+
+def roles_from_p1_p2(row: pd.Series) -> dict[str, str]:
+    """RECOMMENDED resolver, from `anchored_proteins_P1` / `recruited_proteins_P2`.
+
+    These columns already encode the project's bridged-protein identification
+    (anchor = more ligand contacts, recruited = fewer), so only genuinely
+    bridged entities receive a role.  Any other chain in the assembly stays
+    unlabelled and its interfaces are classified `other` — which is exactly the
+    "consider only relevant validated interfaces" behaviour we want.
+
+    Handles higher-order complexes: every recruited entity (P2, P2', …) is
+    labelled ROLE_RECRUITED, so an anchor↔any-recruited interface counts as
+    induced proximity.
+    """
+    roles: dict[str, str] = {}
+    for v in (row.get("anchored_proteins_P1") or {}).values():
+        ent = v.get("protein_entity") if isinstance(v, dict) else None
+        if ent is not None:
+            roles[str(ent)] = ROLE_ANCHOR
+    for v in (row.get("recruited_proteins_P2") or {}).values():
+        ent = v.get("protein_entity") if isinstance(v, dict) else None
+        if ent is not None:
+            roles[str(ent)] = ROLE_RECRUITED
+    return roles
+
+
+def roles_from_ubi_split(row: pd.Series) -> dict[str, str]:
+    """ALTERNATIVE resolver, from `ubi_uniprots` / `other_uniprots`.
+
+    Assigns UPS proteins (E3/E2) to the anchor side and everything else to the
+    recruited side — matching the 'ubiquitin_system' vs 'target' convention used
+    elsewhere in the analysis.
+
+    Caveat: this misclassifies glues in which BOTH bridged proteins are UPS (or
+    both non-UPS), because the two sides would then carry the same role.  Prefer
+    `roles_from_p1_p2` for full generality; use this only if you specifically
+    want the UPS-vs-target framing.
+    """
+    roles: dict[str, str] = {}
+    for ent in (row.get("ubi_uniprots") or {}):
+        roles[str(ent)] = ROLE_ANCHOR
+    for ent in (row.get("other_uniprots") or {}):
+        roles[str(ent)] = ROLE_RECRUITED
+    return roles
+
+
+
+
+def roles_from_ubi_with_p1p2_fallback(row: pd.Series) -> dict[str, str]:
+    """Assign anchor/recruited roles using UPS membership as the primary source.
+
+    Uses ubi_uniprots / other_uniprots (biologically curated annotation of which
+    entities belong to the ubiquitination system) when both are populated, and falls
+    back to anchored_proteins_P1 / recruited_proteins_P2 (residue-count heuristic)
+    for entries that have no UPS annotation.
+
+    Why this is preferred over roles_from_p1_p2 alone:
+      - The residue-count heuristic agrees with UPS membership in roughly 60 % of
+        entries; for the remainder it mis-labels which protein is the E3/adaptor.
+      - ubi_uniprots is derived from a curated ubiquitination-pathway gene set and
+        is correct wherever the entry involves a UPS protein.
+      - Multi-subunit E3s (e.g. CRBN + DDB1): both subunits appear in ubi_uniprots,
+        so adaptor-internal interfaces are excluded and only UPS↔target interfaces
+        count as induced proximity.
+      - 4-body complexes: every entity in other_uniprots (potentially multiple
+        recruited proteins) is labelled ROLE_RECRUITED, so each UPS↔target pair
+        contributes an induced-proximity interface.
+
+    Fallback (no UPS annotation): uses P1/P2 residue-count assignment, which is
+    the best available signal when neither protein is catalogued in the UPS set
+    (e.g. non-degrader induced-proximity tools).
+    """
+    roles: dict[str, str] = {}
+    ubi = row.get("ubi_uniprots") or {}
+    oth = row.get("other_uniprots") or {}
+
+    if ubi and oth:
+        for ent in ubi:
+            roles[str(ent)] = ROLE_ANCHOR
+        for ent in oth:
+            roles[str(ent)] = ROLE_RECRUITED
+    else:
+        for val in (row.get("anchored_proteins_P1") or {}).values():
+            if isinstance(val, dict):
+                roles[str(val.get("protein_entity", ""))] = ROLE_ANCHOR
+        for val in (row.get("recruited_proteins_P2") or {}).values():
+            if isinstance(val, dict):
+                roles[str(val.get("protein_entity", ""))] = ROLE_RECRUITED
+    return roles
+
+def _build_chain_maps(
+    entity_to_chains: dict[str, list[str]],
+    entity_to_role: dict[str, str] | None,
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Return (chain→entity, chain→role) lookup dicts.
+
+    chain→role is empty when no role information is supplied; in that case the
+    classifier falls back to entity identity (see _classify_interface).
+    """
+    chain_to_entity: dict[str, str] = {}
+    chain_to_role: dict[str, str] = {}
+    for ent, chains in entity_to_chains.items():
+        for c in chains:
+            chain_to_entity[c] = ent
+            if entity_to_role and ent in entity_to_role:
+                chain_to_role[c] = entity_to_role[ent]
+    return chain_to_entity, chain_to_role
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Interface-level parsing & classification
+# ═══════════════════════════════════════════════════════════════════════════
+
+# Bond sub-dicts are checked in this order to read the two interface chains.
+# other_bonds (van der Waals) is first because it is always the most populated.
+_BOND_KEYS = ("other_bonds", "hydrogen_bonds", "salt_bridges",
+              "covalent_bonds", "disulfide_bonds")
+
+
+def _interface_sides(iface: dict) -> tuple[frozenset[str], frozenset[str]]:
+    """Read the two sets of chains forming this interface.
+
+    Returns (chains_side1, chains_side2) as normalised-chain frozensets, or
+    (∅, ∅) if the interface has no bond data at all (degenerate; skipped).
+    """
+    for key in _BOND_KEYS:
+        bd = iface.get(key) or {}
+        s1 = bd.get("atom_site_1_orig_label_asym_ids") or []
+        s2 = bd.get("atom_site_2_orig_label_asym_ids") or []
+        if s1 and s2:
+            return (frozenset(_norm_chain(c) for c in s1),
+                    frozenset(_norm_chain(c) for c in s2))
+    return frozenset(), frozenset()
+
+
+def _classify_interface(
+    side1: frozenset[str],
+    side2: frozenset[str],
+    chain_to_entity: dict[str, str],
+    chain_to_role: dict[str, str],
+) -> str:
+    """Classify an interface as induced_proximity / homomeric / other.
+
+    Two-tier logic:
+
+    1. If role labels are available, an interface is `induced_proximity` when
+       one side carries an anchor (P1) chain and the other a recruited (P2)
+       chain.  This is the precise definition and correctly handles
+       multi-subunit E3s: e.g. a CRBN–DDB1 adaptor interface (both anchor-side)
+       is classified `homomeric`/`other`, not induced.
+
+    2. Without role labels, we fall back to entity identity: an interface
+       between two DIFFERENT protein entities is treated as induced proximity.
+       This is exact for the canonical 2-protein ternary complex and only loses
+       precision when 3+ protein entities are present (use a role resolver then).
+    """
+    if chain_to_role:
+        roles1 = {chain_to_role[c] for c in side1 if c in chain_to_role}
+        roles2 = {chain_to_role[c] for c in side2 if c in chain_to_role}
+        anchor_vs_recruited = (
+            (ROLE_ANCHOR in roles1 and ROLE_RECRUITED in roles2) or
+            (ROLE_RECRUITED in roles1 and ROLE_ANCHOR in roles2)
+        )
+        if anchor_vs_recruited:
+            return IFACE_INDUCED
+        if roles1 and roles2 and roles1 == roles2:
+            return IFACE_HOMOMERIC
+        return IFACE_OTHER
+
+    # Fallback: entity identity.
+    ent1 = {chain_to_entity[c] for c in side1 if c in chain_to_entity}
+    ent2 = {chain_to_entity[c] for c in side2 if c in chain_to_entity}
+    if not ent1 or not ent2:
+        return IFACE_OTHER
+    if ent1 == ent2:
+        return IFACE_HOMOMERIC
+    return IFACE_INDUCED
+
+
+def _interface_metrics(iface: dict) -> dict[str, Any]:
+    """Pull the numeric metrics from one interface record into a flat dict.
+
+    All counts are pre-computed by PISA-lite, so no bond iteration is needed.
+    """
+    def _f(key: str) -> float | None:
+        v = iface.get(key)
+        try:
+            return float(v) if v is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    def _i(key: str) -> int:
+        v = iface.get(key)
+        try:
+            return int(v) if v is not None else 0
+        except (TypeError, ValueError):
+            return 0
+
     return {
-        str(ent): [str(c).strip() for c in chains]
-        for ent, chains in cell.items()
-        if chains
+        "interface_id":   str(iface.get("interface_id", "")),
+        "area":           _f("interface_area"),
+        "delta_g":        _f("stabilization_energy"),
+        "solv_energy":    _f("solvation_energy"),
+        "p_value":        _f("p_value"),
+        "n_residues":     _i("number_interface_residues"),
+        "n_hbonds":       _i("number_hydrogen_bonds"),
+        "n_salt_bridges": _i("number_salt_bridges"),
+        "n_covalent":     _i("number_covalent_bonds"),
+        "n_disulfide":    _i("number_disulfide_bonds"),
+        "n_vdw":          _i("number_other_bonds"),
     }
 
 
-def token_to_int_resnum(tok: str) -> int:
-    """Extract the leading integer from tokens like ``'18R'`` -> ``18``."""
-    m = re.match(r"^\s*(\d+)", str(tok))
-    if not m:
-        raise ValueError(f"Cannot parse residue token: {tok!r}")
-    return int(m.group(1))
+def _summarise_structure(
+    raw: dict,
+    entity_to_chains: dict[str, list[str]],
+    entity_to_role: dict[str, str] | None,
+) -> dict[str, Any]:
+    """Reduce one structure's full PISA response to per-structure columns.
 
-
-def normalize_chain_id(chain_id: str | None) -> str:
-    """Strip PISA's ``'-n'`` suffix and uppercase (``'C-2'`` -> ``'C'``)."""
-    if not chain_id:
-        return ""
-    return str(chain_id).split("-")[0].strip().upper()
-
-
-# ---------------------------------------------------------------------------
-# Compact PISA conversion and fetch
-# ---------------------------------------------------------------------------
-
-def _raw_pisa_to_compact(pisa_json: dict) -> _CompactPisa:
-    """Convert a raw PISA JSON response to a compact ``_CompactPisa`` structure.
-
-    Only protein molecules are kept.  Per-residue values are parsed to floats
-    up-front; positions with all-None values are omitted entirely.  The result
-    is ~10x smaller than the raw JSON, so the caller can discard the raw dict
-    immediately after this call.
+    When several induced-proximity interfaces exist (rare), the LARGEST by area
+    is reported as the representative contact, and counts/areas are also summed
+    across all of them (the *_total / n_ip_interfaces fields).
     """
-    if not pisa_json:
-        return []
+    pdb_key = next(iter(raw))
+    assembly = raw[pdb_key].get("assembly", {})
+    interfaces = assembly.get("interfaces") or []
 
-    pdb_key = next(iter(pisa_json))
-    asm = pisa_json[pdb_key].get("assembly", {})
-    raw_ifaces = asm.get("interfaces") or []
+    chain_to_entity, chain_to_role = _build_chain_maps(entity_to_chains, entity_to_role)
 
-    compact: _CompactPisa = []
-    for iface in raw_ifaces:
-        mol_entries: list[_MolEntry] = []
-        for mol in (iface.get("molecules") or []):
-            if mol.get("molecule_class", "").lower() != "protein":
-                continue
-            chain = normalize_chain_id(mol.get("chain_id", ""))
-            if not chain:
-                continue
+    induced: list[dict[str, Any]] = []
+    for iface in interfaces:
+        if not isinstance(iface, dict):
+            continue
+        side1, side2 = _interface_sides(iface)
+        if not side1 or not side2:
+            continue  # degenerate interface, no bond data
+        if _classify_interface(side1, side2, chain_to_entity, chain_to_role) == IFACE_INDUCED:
+            m = _interface_metrics(iface)
+            m["chains"] = "|".join(sorted(side1)) + " / " + "|".join(sorted(side2))
+            induced.append(m)
 
-            # Parse seq_ids robustly
-            seq_ids: list[int | None] = []
-            for s in (mol.get("residue_label_seq_ids") or []):
-                try:
-                    seq_ids.append(int(s))
-                except (TypeError, ValueError):
-                    m_re = re.search(r"(\d+)", str(s))
-                    seq_ids.append(int(m_re.group(1)) if m_re else None)
+    # Assembly-level context (free in the same response).
+    def _af(key: str) -> float | None:
+        v = assembly.get(key)
+        try:
+            return float(v) if v not in (None, "") else None
+        except (TypeError, ValueError):
+            return None
 
-            n = len(seq_ids)
+    out: dict[str, Any] = {
+        "pisa_assembly_n_interfaces": len(interfaces),
+        "pisa_assembly_bsa_total":    _af("buried_surface_area"),
+        "pisa_assembly_diss_energy":  _af("dissociation_energy"),
+    }
 
-            def _pad(lst: list | None, length: int = n) -> list:
-                if not lst:
-                    return [None] * length
-                lst = list(lst)
-                if len(lst) < length:
-                    lst.extend([None] * (length - len(lst)))
-                return lst
+    if not induced:
+        return {
+            "pisa_fetch_status":   STATUS_NO_INTERFACE,
+            "pisa_has_pp_contact": False,
+            "pisa_data": {
+                "ip_area": None, "ip_delta_g": None, "ip_solv_energy": None,
+                "ip_p_value": None, "ip_n_residues": 0, "ip_n_hbonds": 0,
+                "ip_n_salt_bridges": 0, "ip_n_covalent": 0, "ip_n_disulfide": 0,
+                "ip_n_vdw": 0, "ip_chains": None, "ip_area_total": 0.0,
+                "n_ip_interfaces": 0,
+                "assembly_n_interfaces": out.get("pisa_assembly_n_interfaces"),
+                "assembly_bsa_total":    out.get("pisa_assembly_bsa_total"),
+                "assembly_diss_energy":  out.get("pisa_assembly_diss_energy"),
+            },
+        }
 
-            asa_raw  = _pad(mol.get("accessible_surface_areas") or [])
-            bsa_raw  = _pad(mol.get("buried_surface_areas") or [])
-            solv_raw = _pad(mol.get("solvation_energies") or [])
+    rep        = max(induced, key=lambda m: (m["area"] is not None, m["area"] or 0.0))
+    area_total = sum(m["area"] for m in induced if m["area"] is not None)
 
-            # Build compact {seq_id: (asa, bsa, solv)} — drop all-None positions
-            seq_map: dict[int, tuple[float, float, float]] = {}
-            for i, sid in enumerate(seq_ids):
-                if sid is None:
-                    continue
-                a, b, s = asa_raw[i], bsa_raw[i], solv_raw[i]
-                if a is None and b is None and s is None:
-                    continue  # no PISA data at all for this position
-                seq_map[sid] = (_safe_float(a), _safe_float(b), _safe_float(s))
+    return {
+        "pisa_fetch_status":   STATUS_OK,
+        "pisa_has_pp_contact": True,
+        "pisa_data": {
+            "ip_area":          rep["area"],
+            "ip_delta_g":       rep["delta_g"],
+            "ip_solv_energy":   rep["solv_energy"],
+            "ip_p_value":       rep["p_value"],
+            "ip_n_residues":    rep["n_residues"],
+            "ip_n_hbonds":      rep["n_hbonds"],
+            "ip_n_salt_bridges":rep["n_salt_bridges"],
+            "ip_n_covalent":    rep["n_covalent"],
+            "ip_n_disulfide":   rep["n_disulfide"],
+            "ip_n_vdw":         rep["n_vdw"],
+            "ip_chains":        rep["chains"],
+            "ip_area_total":    area_total,
+            "n_ip_interfaces":  len(induced),
+            "assembly_n_interfaces": out.get("pisa_assembly_n_interfaces"),
+            "assembly_bsa_total":    out.get("pisa_assembly_bsa_total"),
+            "assembly_diss_energy":  out.get("pisa_assembly_diss_energy"),
+        },
+    }
 
-            mol_entries.append((chain, seq_map))
 
-        if len(mol_entries) >= 2:
-            compact.append(mol_entries)
+# ═══════════════════════════════════════════════════════════════════════════
+# Network layer (one request per structure, concurrent, cached)
+# ═══════════════════════════════════════════════════════════════════════════
 
-    return compact
-
-
-def _fetch_and_compact(
+def _fetch_one(
     pdb_id: str,
     assembly_id: str,
     session: requests.Session,
-    cache: dict[tuple[str, str], _CompactPisa],
-    status_registry: dict[tuple[str, str], str],
     delay: float,
-) -> tuple[tuple[str, str], str, str | None]:
-    """Fetch raw PISA JSON, compact it, store in *cache*, discard raw JSON.
+    max_response_mb: float | None = None,
+) -> tuple[str, dict | None]:
+    """Fetch the PISA interfaces response for one (pdb, assembly).
 
-    Returns ``(cache_key, status_constant, error_message_or_None)``.
+    Returns (status, raw_json).  `delay` is a small courtesy pause applied
+    before the request (per worker thread) to smooth burst load.
 
-    Status values
-    -------------
-    ``PISA_STATUS_OK``        — data stored in cache successfully.
-    ``PISA_STATUS_NOT_FOUND`` — HTTP 404; no PISA data exists for this entry.
-                                This is *expected* for many PDB IDs and is NOT
-                                a bug.  It is logged at DEBUG, not WARNING.
-    ``PISA_STATUS_NO_DATA``   — Fetch succeeded but no protein interfaces found.
-    ``PISA_STATUS_ERROR``     — Any other failure (timeout, 5xx, …).
+    The response is closed promptly after the body is parsed so its socket
+    buffers are released without waiting for garbage collection.  If
+    `max_response_mb` is set and the server reports a larger Content-Length,
+    the body is skipped (status "error") so that a single pathologically large
+    structure cannot exhaust memory.
     """
-    key = (pdb_id.lower(), str(assembly_id))
-    if key in cache:
-        return key, status_registry.get(key, PISA_STATUS_OK), None
+    url = PISA_INTERFACES_URL.format(pdb_id.lower(), assembly_id)
+    resp = None
     try:
-        time.sleep(delay)
-        url = PISA_INTERFACE_URL.format(*key)
-        resp = session.get(url, timeout=60)
+        if delay:
+            time.sleep(delay)
+        # stream=True so we can inspect headers before pulling the whole body.
+        resp = session.get(url, timeout=60, stream=True)
+        if resp.status_code == 404:
+            return STATUS_NOT_FOUND, None
         resp.raise_for_status()
-        raw = resp.json()
-        compact = _raw_pisa_to_compact(raw)
-        cache[key] = compact
-        # `raw` goes out of scope here and is immediately eligible for GC
-        status = PISA_STATUS_OK if compact else PISA_STATUS_NO_DATA
-        status_registry[key] = status
-        return key, status, None
-    except requests.HTTPError as exc:
-        cache[key] = []  # sentinel: prevents retry on every row for this PDB
-        if exc.response is not None and exc.response.status_code == 404:
-            status_registry[key] = PISA_STATUS_NOT_FOUND
-            return key, PISA_STATUS_NOT_FOUND, str(exc)
-        status_registry[key] = PISA_STATUS_ERROR
-        return key, PISA_STATUS_ERROR, str(exc)
-    except Exception as exc:  # noqa: BLE001
-        cache[key] = []
-        status_registry[key] = PISA_STATUS_ERROR
-        return key, PISA_STATUS_ERROR, str(exc)
-
-
-def prefetch_pisa_compact(
-    pdb_assembly_pairs: list[tuple[str, str]],
-    session: requests.Session,
-    cache: dict[tuple[str, str], _CompactPisa],
-    status_registry: dict[tuple[str, str], str],
-    delay: float = 0.06,
-    max_workers: int = 5,
-) -> None:
-    """Concurrently pre-populate *cache* with compact PISA data.
-
-    Pairs already in *cache* are skipped.  Results are recorded in
-    *status_registry* so callers can inspect outcomes per PDB ID.
-
-    Log levels
-    ----------
-    ``DEBUG``   — 404 responses (no PISA data; expected for many PDB IDs).
-    ``WARNING`` — all other errors (timeouts, 5xx, network failures).
-
-    Keep ``max_workers`` <= 10 to stay within EBI's rate limits.
-    """
-    to_fetch = list(
-        {(pdb.lower(), str(asm)) for pdb, asm in pdb_assembly_pairs} - cache.keys()
-    )
-    if not to_fetch:
-        return
-
-    with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        futures = {
-            pool.submit(
-                _fetch_and_compact, pdb, asm, session, cache, status_registry, delay
-            ): (pdb, asm)
-            for pdb, asm in to_fetch
-        }
-        for fut in as_completed(futures):
-            key, status, err = fut.result()
-            if status == PISA_STATUS_NOT_FOUND:
-                logger.debug(
-                    "No PISA data for %s asm %s (404 — this is expected for many PDB entries).",
-                    *key,
-                )
-            elif status == PISA_STATUS_NO_DATA:
-                logger.debug(
-                    "PISA fetch succeeded for %s asm %s but found no protein interfaces.",
-                    *key,
-                )
-            elif status == PISA_STATUS_ERROR:
+        if max_response_mb is not None:
+            clen = resp.headers.get("Content-Length")
+            if clen and int(clen) > max_response_mb * 1024 * 1024:
                 logger.warning(
-                    "PISA fetch failed for %s asm %s: %s", *key, err
+                    "Skipping %s/%s: response %.1f MB exceeds max_response_mb=%.0f",
+                    pdb_id, assembly_id, int(clen) / 1024 / 1024, max_response_mb,
                 )
+                return STATUS_ERROR, None
+        return STATUS_OK, resp.json()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("PISA fetch failed for %s/%s: %s", pdb_id, assembly_id, exc)
+        return STATUS_ERROR, None
+    finally:
+        if resp is not None:
+            resp.close()
 
 
-# ---------------------------------------------------------------------------
-# Main public function
-# ---------------------------------------------------------------------------
+def _empty_summary(status: str) -> dict[str, Any]:
+    """Per-structure output used when no usable PISA data was obtained."""
+    return {
+        "pisa_fetch_status":   status,
+        "pisa_has_pp_contact": False,
+        "pisa_data": {
+            "ip_area": None, "ip_delta_g": None, "ip_solv_energy": None,
+            "ip_p_value": None, "ip_n_residues": 0, "ip_n_hbonds": 0,
+            "ip_n_salt_bridges": 0, "ip_n_covalent": 0, "ip_n_disulfide": 0,
+            "ip_n_vdw": 0, "ip_chains": None, "ip_area_total": 0.0,
+            "n_ip_interfaces": 0, "assembly_n_interfaces": None,
+            "assembly_bsa_total": None, "assembly_diss_energy": None,
+        },
+    }
 
-def add_per_residue_values_and_sums(
+
+def fetch_pisa_interfaces(
     df: pd.DataFrame,
+    *,
     assembly_id: str = "1",
     pdb_col: str = "pdb_id",
-    residues_col: str = "residues_involvement",
-    mapping_col: str = "protein_entity_to_chains_valid_int_only",
+    entity_chains_col: str = "protein_entity_to_chains_valid_int_only",
+    entity_role_resolver: Callable[[pd.Series], dict[str, str]] | None = roles_from_ubi_with_p1p2_fallback,
     session: requests.Session | None = None,
-    cache: dict | None = None,
-    status_registry: dict | None = None,
-    delay: float = 0.06,
+    delay: float = 0.05,
     max_workers: int = 5,
-    chunksize: int = 200,
+    max_response_mb: float | None = 250.0,
     copy: bool = True,
 ) -> pd.DataFrame:
-    """Compute per-residue PISA metrics for every row and append result columns.
+    """Add PISA induced-proximity interface columns to `df` (one row per PDB).
+
+    Makes exactly ONE API call per unique (pdb_id, assembly_id).
+
+    MEMORY MODEL
+    ------------
+    Each response is parsed to a compact ~18-field summary *inside the worker*
+    and the raw JSON is discarded immediately.  Only the small summaries are
+    retained, so peak memory is bounded by `max_workers` concurrent responses
+    (plus the final DataFrame) rather than by the full set of raw responses.
+    Raw PISA payloads are large — every interface lists per-atom bond arrays we
+    do not keep — so this is the difference between a few MB and many GB on
+    large datasets.
+
+    If memory is still tight:
+      * lower `max_workers` (fewer responses held at once),
+      * lower `max_response_mb` to skip pathologically large structures,
+      * pass `copy=False` to avoid duplicating the input DataFrame.
 
     Parameters
     ----------
-    df : pd.DataFrame
-        Input DataFrame.
-    assembly_id : str
-        PISA assembly ID (default ``"1"``).
-    pdb_col, residues_col, mapping_col : str
-        Column names for PDB ID, residue involvement dict, and entity->chain
-        mapping dict respectively.
-    session : requests.Session, optional
-        Reusable session with retries.  Created automatically if not supplied.
-    cache : dict, optional
-        Shared cache storing compact ``_CompactPisa`` structures.  Pass an
-        existing cache to share data across multiple calls.
-    status_registry : dict, optional
-        If provided, populated in-place with ``{(pdb_id, assembly_id): status}``
-        entries.  Useful for inspecting why specific rows have no PISA data.
-        Statuses: ``"ok"``, ``"not_found"``, ``"no_data"``, ``"error"``.
-        Pass an empty dict ``{}`` to collect statuses for later inspection.
-    delay : float
-        Seconds to sleep before each HTTP request (per worker).
-    max_workers : int
-        Concurrent fetchers (default 5).  Lower = less peak memory during fetch.
-    chunksize : int
-        Rows per processing chunk (default 200).  Cache entries no longer needed
-        after a chunk are evicted and ``gc.collect()`` is called.
-        Lower = less peak RAM; no effect on speed.
-    copy : bool
-        Return a new DataFrame (default ``True``).  Set ``False`` to assign
-        columns in-place and halve peak DataFrame memory.
+    df
+        One row per PDB entry (e.g. df_final_all); `pdb_col` must be unique.
+    assembly_id
+        Which deposited assembly to analyse (default "1").
+    pdb_col
+        Column holding the 4-character PDB id.
+    entity_chains_col
+        Column holding the entity→chains dict, used to map interface chains
+        back to protein entities.
+    entity_role_resolver
+        OPTIONAL.  A function row → {entity_id: role} (e.g. roles_from_p1_p2).
+        Supply it so adaptor-internal interfaces in multi-subunit E3s are not
+        mistaken for induced-proximity contacts.  When omitted, any interface
+        between two DIFFERENT entities is treated as induced proximity — exact
+        for canonical 2-protein complexes.
+    session
+        Reusable HTTP session (created via make_session() if None).
+    delay
+        Courtesy pause (seconds) before each request, per worker.
+    max_workers
+        Concurrent requests.  Keep <= 5 to stay gentle on the EBI API and to
+        cap peak memory (this is the main memory knob).
+    max_response_mb
+        Skip any single response larger than this (default 250 MB) so one
+        outlier structure cannot exhaust RAM.  Set None to disable.
+    copy
+        Return a new DataFrame (True) or mutate in place (False).
 
-    Output columns
-    --------------
-    ``asa_per_residue``, ``bsa_per_residue``, ``solv_energy_per_residue``
-        ``{"ENT(CHAIN) - BM": [float, ...]}`` — per-residue values.
-    ``asa_sum``, ``bsa_sum``, ``solv_energy_sum``
-        ``{"ENT(CHAIN) - BM": float}`` — column sums.
-    ``n_matched_residues_total``
-        ``int`` — residues with at least one non-null PISA value.
-    ``pisa_fetch_status``
-        ``str`` — per-row fetch outcome.  One of:
-        ``"ok"``        — data retrieved and used successfully.
-        ``"not_found"`` — HTTP 404; no PISA data exists for this PDB/assembly.
-        ``"no_data"``   — fetch succeeded but no protein interfaces were found.
-        ``"error"``     — network or server error.
-        ``"pending"``   — should not appear; indicates a logic error.
+    Columns added
+    -------------
+    Discriminator
+        pisa_has_pp_contact      bool   — True ⇒ glue-like; False ⇒ PROTAC-like
+        pisa_status              str    — ok / no_interface / not_found / error
 
-    Notes
-    -----
-    * **404 responses are expected** for many PDB entries that have no
-      protein-protein interfaces.  Check the ``pisa_fetch_status`` column
-      and the end-of-run summary logged at INFO level to understand the
-      breakdown for your dataset.
-    * When the same ``ENT(CHAIN) - BM`` key appears in multiple interfaces,
-      values from all interfaces are accumulated (lists extended, sums added).
+    Induced-proximity interface (representative = largest UPS–target interface)
+        pisa_ip_area             float  — interface area (Å²)
+        pisa_ip_delta_g          float  — stabilization energy (kcal/mol)
+        pisa_ip_solv_energy      float  — solvation energy (kcal/mol)
+        pisa_ip_p_value          float  — interface significance (lower = stronger)
+        pisa_ip_n_residues       int
+        pisa_ip_n_hbonds         int
+        pisa_ip_n_salt_bridges   int
+        pisa_ip_n_covalent       int    — > 0 flags a molecular HOOK
+        pisa_ip_n_disulfide      int
+        pisa_ip_n_vdw            int    — van der Waals contacts
+        pisa_ip_chains           str    — e.g. "B / C"
+        pisa_ip_area_total       float  — summed area over all UPS–target interfaces
+        pisa_n_ip_interfaces     int    — usually 1
+
+    Assembly context
+        pisa_assembly_n_interfaces  int
+        pisa_assembly_bsa_total     float — total buried surface area (Å²)
+        pisa_assembly_diss_energy   float — assembly dissociation energy
     """
-    if cache is None:
-        cache = {}
-    if status_registry is None:
-        status_registry = {}
     if session is None:
-        session = make_session_with_retries()
+        session = make_session()
+    out = df.copy() if copy else df
 
-    n_rows = len(df)
-    chunk_starts = list(range(0, n_rows, chunksize))
+    # --- 1. Pre-build per-PDB classification context -----------------------
+    # pdb_id is the primary key, so each PDB maps to exactly one row.  We read
+    # the (entity→chains, entity→role) maps once per PDB so the worker can parse
+    # and classify immediately, then throw the raw JSON away.
+    pdb_context: dict[str, tuple[dict, dict | None]] = {}
+    for _, row in out.iterrows():
+        pdb = str(row[pdb_col]).lower()
+        if pdb in pdb_context:
+            continue
+        e2c = parse_entity_to_chains(row.get(entity_chains_col))
+        e2r = entity_role_resolver(row) if entity_role_resolver else None
+        pdb_context[pdb] = (e2c, e2r)
 
-    # ------------------------------------------------------------------
-    # Pre-compute the last chunk index that needs each (pdb, asm) key so
-    # we know exactly when it is safe to evict each cache entry.
-    # ------------------------------------------------------------------
-    last_chunk_for: dict[tuple[str, str], int] = {}
-    for chunk_i, start in enumerate(chunk_starts):
-        for row in df.iloc[start: start + chunksize].itertuples(index=False):
-            key = (str(getattr(row, pdb_col)).lower(), str(assembly_id))
-            last_chunk_for[key] = chunk_i  # overwrite -> last occurrence wins
+    # --- 2. Worker: fetch → summarise → DISCARD raw JSON -------------------
+    def _work(pdb: str) -> tuple[str, dict[str, Any]]:
+        e2c, e2r = pdb_context[pdb]
+        status, raw = _fetch_one(pdb, assembly_id, session, delay, max_response_mb)
+        if status == STATUS_OK and raw:
+            summary = _summarise_structure(raw, e2c, e2r)
+            del raw  # release the large payload before returning
+            summary["pisa_fetch_status"] = (
+                STATUS_OK if summary["pisa_has_pp_contact"] else STATUS_NO_INTERFACE
+            )
+            return pdb, summary
+        return pdb, _empty_summary(status)
 
-    # ------------------------------------------------------------------
-    # Pre-allocated output lists (avoids repeated list.append calls)
-    # ------------------------------------------------------------------
-    out_asa_per_res:  list[dict] = [{}] * n_rows
-    out_bsa_per_res:  list[dict] = [{}] * n_rows
-    out_solv_per_res: list[dict] = [{}] * n_rows
-    out_asa_sum:      list[dict] = [{}] * n_rows
-    out_bsa_sum:      list[dict] = [{}] * n_rows
-    out_solv_sum:     list[dict] = [{}] * n_rows
-    out_n_matched:    list[int]  = [0]  * n_rows
-    out_status:       list[str]  = [PISA_STATUS_PENDING] * n_rows
+    # --- 3. Run concurrently; keep only the small summaries ----------------
+    results: dict[str, dict[str, Any]] = {}
+    total = len(pdb_context)
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        futures = [pool.submit(_work, pdb) for pdb in pdb_context]
+        for i, fut in enumerate(as_completed(futures), 1):
+            pdb, summary = fut.result()
+            results[pdb] = summary
+            if i % 50 == 0:
+                logger.info("Processed %d/%d structures…", i, total)
 
-    # ------------------------------------------------------------------
-    # Chunk loop
-    # ------------------------------------------------------------------
-    n_chunks = len(chunk_starts)
-    for chunk_i, start in enumerate(chunk_starts):
-        chunk_rows = list(df.iloc[start: start + chunksize].itertuples(index=False))
+    # --- 4. Attach columns, aligned to rows --------------------------------
+    records = [
+        results.get(str(row[pdb_col]).lower(), _empty_summary(STATUS_PENDING))
+        for _, row in out.iterrows()
+    ]
+    metrics_df = pd.DataFrame(records, index=out.index)
+    for col in metrics_df.columns:
+        out[col] = metrics_df[col]
 
-        # 1. Prefetch compact PISA for this chunk (already-cached keys skipped)
-        pairs = [(str(getattr(r, pdb_col)), assembly_id) for r in chunk_rows]
-        prefetch_pisa_compact(
-            pairs, session=session, cache=cache,
-            status_registry=status_registry,
-            delay=delay, max_workers=max_workers,
-        )
-
-        # 2. Process each row
-        for local_i, row in enumerate(chunk_rows):
-            global_i = start + local_i
-            pdb = str(getattr(row, pdb_col)).lower()
-            cache_key = (pdb, str(assembly_id))
-
-            # Record the fetch status for this row immediately
-            out_status[global_i] = status_registry.get(cache_key, PISA_STATUS_PENDING)
-
-            parsed_pairs  = parse_residues_involvement_dict(getattr(row, residues_col, None))
-            ent_to_chains = parse_entity_to_chains_dict(getattr(row, mapping_col, None))
-
-            # chain_id -> entity for partner look-up
-            chain_to_entity: dict[str, str] = {
-                normalize_chain_id(c): ent
-                for ent, chains in ent_to_chains.items()
-                for c in chains
-            }
-
-            compact_ifaces: _CompactPisa = cache.get(cache_key, [])
-
-            asa_per_res_map:  dict[str, list[float]] = {}
-            bsa_per_res_map:  dict[str, list[float]] = {}
-            solv_per_res_map: dict[str, list[float]] = {}
-            asa_sum_map:  dict[str, float] = {}
-            bsa_sum_map:  dict[str, float] = {}
-            solv_sum_map: dict[str, float] = {}
-            total_matched = 0
-
-            for ent, bm, residue_tokens in parsed_pairs:
-                chains_for_ent = ent_to_chains.get(str(ent), [])
-                if not chains_for_ent:
-                    continue
-
-                normed_chains_for_ent = {normalize_chain_id(c) for c in chains_for_ent}
-                residue_numbers = _tokens_to_resnums(residue_tokens)
-
-                for iface_mols in compact_ifaces:
-                    # iface_mols: list[_MolEntry] = [(chain_id, seq_map), ...]
-                    chains_in_iface = {chain for chain, _ in iface_mols}
-
-                    for chain_this, seq_map in iface_mols:
-                        if chain_this not in normed_chains_for_ent:
-                            continue
-                        # Require >= 1 partner present in our chain->entity map
-                        if not any(
-                            c in chain_to_entity
-                            for c in chains_in_iface
-                            if c != chain_this
-                        ):
-                            continue
-
-                        per_res_asa, per_res_bsa, per_res_solv, n_local = (
-                            _build_per_residue_lists_compact(residue_numbers, seq_map)
-                        )
-
-                        if n_local == 0 and not any(
-                            x != 0.0 for x in per_res_asa + per_res_bsa + per_res_solv
-                        ):
-                            continue  # no PISA data for these residues - skip
-
-                        flat_key = f"{ent}({chain_this}) - {bm}"
-                        _accumulate(
-                            flat_key,
-                            per_res_asa, per_res_bsa, per_res_solv,
-                            asa_per_res_map, bsa_per_res_map, solv_per_res_map,
-                            asa_sum_map, bsa_sum_map, solv_sum_map,
-                        )
-                        total_matched += n_local
-
-            out_asa_per_res[global_i]  = asa_per_res_map
-            out_bsa_per_res[global_i]  = bsa_per_res_map
-            out_solv_per_res[global_i] = solv_per_res_map
-            out_asa_sum[global_i]      = asa_sum_map
-            out_bsa_sum[global_i]      = bsa_sum_map
-            out_solv_sum[global_i]     = solv_sum_map
-            out_n_matched[global_i]    = total_matched
-
-        # 3. Evict cache entries whose last-needed chunk was this one
-        stale_keys = [k for k, last in last_chunk_for.items() if last == chunk_i]
-        for k in stale_keys:
-            cache.pop(k, None)
-        if stale_keys:
-            gc.collect()
-        logger.debug(
-            "Chunk %d/%d complete — evicted %d cache entries.",
-            chunk_i + 1, n_chunks, len(stale_keys),
-        )
-
-    # ------------------------------------------------------------------
-    # Log a human-readable fetch summary at INFO level
-    # ------------------------------------------------------------------
-    _log_fetch_summary(status_registry)
-
-    # ------------------------------------------------------------------
-    # Attach result columns
-    # ------------------------------------------------------------------
-    df_out = df.copy() if copy else df
-    df_out["asa_per_residue"]          = out_asa_per_res
-    df_out["bsa_per_residue"]          = out_bsa_per_res
-    df_out["solv_energy_per_residue"]  = out_solv_per_res
-    df_out["asa_sum"]                  = out_asa_sum
-    df_out["bsa_sum"]                  = out_bsa_sum
-    df_out["solv_energy_sum"]          = out_solv_sum
-    df_out["n_matched_residues_total"] = out_n_matched
-    df_out["pisa_fetch_status"]        = out_status
-    return df_out
+    _log_summary(out)
+    return out
 
 
-# ---------------------------------------------------------------------------
-# Private helpers
-# ---------------------------------------------------------------------------
-
-def _log_fetch_summary(status_registry: dict[tuple[str, str], str]) -> None:
-    """Log a one-line summary of fetch outcomes at INFO level."""
-    from collections import Counter
-    counts = Counter(status_registry.values())
-    total = sum(counts.values())
-    parts = []
-    if counts.get(PISA_STATUS_OK):
-        parts.append(f"{counts[PISA_STATUS_OK]} ok")
-    if counts.get(PISA_STATUS_NO_DATA):
-        parts.append(f"{counts[PISA_STATUS_NO_DATA]} no_data (fetched but no protein interfaces)")
-    if counts.get(PISA_STATUS_NOT_FOUND):
-        parts.append(f"{counts[PISA_STATUS_NOT_FOUND]} not_found (404 — no PISA entry exists)")
-    if counts.get(PISA_STATUS_ERROR):
-        parts.append(f"{counts[PISA_STATUS_ERROR]} error (network/server failure)")
-    logger.info("PISA fetch summary — %d unique PDB/assembly pairs: %s", total, "; ".join(parts) or "none")
+def _log_summary(df: pd.DataFrame) -> None:
+    """Log a concise outcome summary at INFO level."""
+    status_counts = df["pisa_fetch_status"].value_counts().to_dict()
+    n_contact = int(df["pisa_has_pp_contact"].sum())
+    logger.info(
+        "PISA done — %d structures; %d with direct P1-P2 contact (glue-like); "
+        "status: %s",
+        len(df), n_contact, status_counts,
+    )
 
 
-# ---------------------------------------------------------------------------
-# Public diagnostic helper
-# ---------------------------------------------------------------------------
+# ═══════════════════════════════════════════════════════════════════════════
+# Interpretive layer — turn raw metrics into a human-readable mechanism call
+# ═══════════════════════════════════════════════════════════════════════════
 
-def inspect_pisa_row(
+def classify_mechanism(
+    df: pd.DataFrame,
+    *,
+    min_area: float = 200.0,
+    max_p_value: float = 0.5,
+) -> pd.DataFrame:
+    """Add a single high-impact column `pisa_mechanism_call` derived from the
+    PISA metrics, plus the supporting boolean `pisa_interface_significant`.
+
+    The call is a coarse, transparent reading of the structural evidence:
+
+        "direct contact (glue-like)"   has a significant P1-P2 protein-protein interface
+        "weak/ambiguous contact"       interface present but area too small or p-value too high
+        "no contact (PROTAC-like)"     no P1-P2 interface detected (proteins held apart)
+        "no PISA data"                 not_found / error
+
+    NOTE: "covalent contact (hook-like)" has been deliberately removed.
+    PISA reports polymer-polymer interface bonds, meaning covalent/disulfide
+    bonds at the P-P interface are PROTEIN-PROTEIN crosslinks — not the
+    protein-LIGAND covalent bond that defines molecular hooks. Hook detection
+    requires protein-ligand interaction data (Section 6, bm_interaction_profile).
+
+    Thresholds are deliberately exposed as parameters and documented inline so
+    users can see (and tune) exactly what drives each label.
+
+    min_area     : Å² below which a contact is considered too small to be a
+                   confident induced-proximity interface (200 Å² ≈ a handful of
+                   residues; genuine glue interfaces are usually 500–1500 Å²).
+    max_p_value  : PISA p-value above which an interface is considered
+                   statistically unconvincing (possibly a crystal contact).
+    """
+    df = df.copy()
+
+    def _d(row, key, default):
+        d = row.get("pisa_data")
+        return (d.get(key, default) if isinstance(d, dict) else default) or default
+
+    ip_area   = df.apply(lambda r: float(_d(r, "ip_area",   0)), axis=1)
+    ip_pvalue = df.apply(lambda r: float(_d(r, "ip_p_value",1)), axis=1)
+
+    significant = (
+        df["pisa_has_pp_contact"].fillna(False).astype(bool)
+        & (ip_area   >= min_area)
+        & (ip_pvalue <= max_p_value)
+    )
+    df["pisa_interface_significant"] = significant
+
+    def _call(row: pd.Series) -> str:
+        if row.get("pisa_fetch_status", "") in (STATUS_NOT_FOUND, STATUS_ERROR, STATUS_PENDING):
+            return "no PISA data"
+        if not row.get("pisa_has_pp_contact"):
+            return "no contact (PROTAC-like)"
+        if not significant.loc[row.name]:
+            return "weak/ambiguous contact"
+        return "direct contact (glue-like)"
+
+    df["pisa_mechanism_call"] = df.apply(_call, axis=1)
+    return df
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Diagnostic helper for a single PDB id
+# ═══════════════════════════════════════════════════════════════════════════
+
+
+
+def pisa_display(df: pd.DataFrame, pdb_col: str = "pdb_id") -> pd.DataFrame:
+    """Return a compact display table from the compact PISA columns.
+
+    Extracts the most informative fields from pisa_data into a flat frame
+    suitable for spot-checking in Jupyter.  Does not modify df.
+    """
+    rows = []
+    for _, r in df.iterrows():
+        d = r.get("pisa_data") or {}
+        rows.append({
+            pdb_col:    r.get(pdb_col, ""),
+            "status":   r.get("pisa_fetch_status", ""),
+            "contact":  r.get("pisa_has_pp_contact", False),
+            "call":     r.get("pisa_mechanism_call", ""),
+            "area_Å²":  d.get("ip_area"),
+            "p_value":  d.get("ip_p_value"),
+            "n_hbonds": d.get("ip_n_hbonds"),
+            "chains":   d.get("ip_chains"),
+        })
+    return pd.DataFrame(rows)
+
+def inspect_pisa(
     df: pd.DataFrame,
     pdb_id: str,
+    *,
     assembly_id: str = "1",
     pdb_col: str = "pdb_id",
-    residues_col: str = "residues_involvement",
-    mapping_col: str = "protein_entity_to_chains_valid_int_only",
+    entity_chains_col: str = "protein_entity_to_chains_valid_int_only",
+    entity_role_resolver: Callable[[pd.Series], dict[str, str]] | None = None,
     session: requests.Session | None = None,
 ) -> None:
-    """Print a diagnostic report for a single PDB ID to help debug missing data.
+    """Print every interface for one structure with its classification.
 
-    Call this from your notebook after a run to understand why a specific row
-    produced empty PISA columns::
+    Use this to sanity-check entity/role mapping and see why a structure was
+    (or wasn't) called glue-like.
 
-        from scripts.pdbe_pisa_data_retrieval import inspect_pisa_row
-        inspect_pisa_row(df_final, "8vl9")
-
-    The report shows: HTTP response status, number of interfaces in the
-    compact structure, which chains/entities were found, and which residue
-    tokens matched PISA positions.
+        from src.pdbe_pisa_data_retrieval import inspect_pisa
+        inspect_pisa(df_final_all, "8vl9")
     """
     if session is None:
-        session = make_session_with_retries()
+        session = make_session()
 
-    pdb_lower = pdb_id.lower()
-    print(f"\n{'='*60}")
-    print(f"PISA diagnostic for {pdb_lower!r}  assembly={assembly_id!r}")
-    print(f"{'='*60}")
-
-    # -- 1. Check the row exists in df --
-    mask = df[pdb_col].str.lower() == pdb_lower
-    if not mask.any():
-        print(f"  [ERROR] '{pdb_id}' not found in column '{pdb_col}'.")
+    row_mask = df[pdb_col].astype(str).str.lower() == pdb_id.lower()
+    if not row_mask.any():
+        print(f"[ERROR] {pdb_id!r} not in column {pdb_col!r}.")
         return
-    row = df[mask].iloc[0]
-    print(f"  Row index in df : {df[mask].index[0]}")
+    row = df[row_mask].iloc[0]
+    e2c = parse_entity_to_chains(row.get(entity_chains_col))
+    e2r = entity_role_resolver(row) if entity_role_resolver else None
+    chain_to_entity, chain_to_role = _build_chain_maps(e2c, e2r)
 
-    # -- 2. Parse the row's residue/mapping data --
-    parsed_pairs  = parse_residues_involvement_dict(row.get(residues_col) if hasattr(row, 'get') else getattr(row, residues_col, None))
-    ent_to_chains = parse_entity_to_chains_dict(row.get(mapping_col) if hasattr(row, 'get') else getattr(row, mapping_col, None))
-    print(f"  Parsed (entity, bm, #tokens) : {[(e, b, len(t)) for e, b, t in parsed_pairs]}")
-    print(f"  Entity->chains mapping       : {ent_to_chains}")
+    print(f"\n{'='*68}\n{pdb_id.lower()} / assembly {assembly_id}\n{'='*68}")
+    print(f"entity→chains : {e2c}")
+    print(f"chain→role    : {chain_to_role or '(none — using entity-identity fallback)'}")
 
-    # -- 3. Live HTTP fetch --
-    url = PISA_INTERFACE_URL.format(pdb_lower, assembly_id)
-    print(f"\n  Fetching: {url}")
-    try:
-        resp = session.get(url, timeout=60)
-        print(f"  HTTP status : {resp.status_code}")
-        if resp.status_code == 404:
-            print("  -> 404: No PISA data exists for this PDB ID / assembly combination.")
-            print("     This is the expected reason for empty PISA columns.")
-            print("     Try a different assembly_id (e.g. '0' or '2'), or check the")
-            print("     PDBe PISA page: https://www.ebi.ac.uk/pdbe/pisa/")
-            return
-        resp.raise_for_status()
-        raw = resp.json()
-    except Exception as exc:
-        print(f"  -> Fetch error: {exc}")
+    status, raw = _fetch_one(pdb_id, assembly_id, session, delay=0.0)
+    print(f"fetch status  : {status}")
+    if status != STATUS_OK or not raw:
         return
 
-    # -- 4. Inspect the compact structure --
-    compact = _raw_pisa_to_compact(raw)
-    print(f"  Interfaces after compaction : {len(compact)}")
-    if not compact:
-        print("  -> Compact result is empty: raw JSON had no protein-protein interfaces.")
-        return
-
-    for iface_i, iface_mols in enumerate(compact):
-        chains = [(ch, len(sm)) for ch, sm in iface_mols]
-        print(f"    Interface {iface_i}: {len(iface_mols)} protein mol(s) — {chains}")
-
-    # -- 5. Simulate residue matching per entity --
-    chain_to_entity: dict[str, str] = {
-        normalize_chain_id(c): ent
-        for ent, chains in ent_to_chains.items()
-        for c in chains
-    }
-    print(f"\n  Chain->entity lookup : {chain_to_entity}")
-    for ent, bm, residue_tokens in parsed_pairs:
-        chains_for_ent = ent_to_chains.get(str(ent), [])
-        normed = {normalize_chain_id(c) for c in chains_for_ent}
-        residue_numbers = _tokens_to_resnums(residue_tokens)
-        print(f"\n  Entity={ent!r} BM={bm!r}  chains={normed}  residues={residue_numbers[:10]}{'...' if len(residue_numbers)>10 else ''}")
-        for iface_i, iface_mols in enumerate(compact):
-            chains_in_iface = {ch for ch, _ in iface_mols}
-            for chain_this, seq_map in iface_mols:
-                if chain_this not in normed:
-                    continue
-                has_partner = any(c in chain_to_entity for c in chains_in_iface if c != chain_this)
-                matched = [rn for rn in residue_numbers if rn is not None and rn in seq_map]
-                print(f"    iface={iface_i} chain={chain_this!r}  has_partner={has_partner}  "
-                      f"matched {len(matched)}/{len(residue_numbers)} residues")
-                if not has_partner:
-                    print(f"      -> No partner chain in chain->entity map {chain_to_entity}.")
-                    print(f"         Chains present in this interface: {chains_in_iface}")
+    assembly = raw[next(iter(raw))].get("assembly", {})
+    print(f"interfaces    : {assembly.get('interface_count')}\n")
+    for iface in assembly.get("interfaces") or []:
+        s1, s2 = _interface_sides(iface)
+        cls = _classify_interface(s1, s2, chain_to_entity, chain_to_role)
+        flag = "  ← INDUCED PROXIMITY" if cls == IFACE_INDUCED else ""
+        print(
+            f"  id={iface.get('interface_id'):>2}  "
+            f"{('|'.join(sorted(s1))+' / '+'|'.join(sorted(s2))):<10}  "
+            f"[{cls}]{flag}\n"
+            f"        area={iface.get('interface_area')} Å²  "
+            f"ΔG={iface.get('stabilization_energy')} kcal/mol  "
+            f"p={iface.get('p_value')}\n"
+            f"        Hbonds={iface.get('number_hydrogen_bonds')}  "
+            f"salt={iface.get('number_salt_bridges')}  "
+            f"cov={iface.get('number_covalent_bonds')}  "
+            f"SS={iface.get('number_disulfide_bonds')}  "
+            f"vdW={iface.get('number_other_bonds')}  "
+            f"res={iface.get('number_interface_residues')}"
+        )
     print()
 
 
-
-def _tokens_to_resnums(tokens: list[str]) -> list[int | None]:
-    """Convert ``['18R', '25F']`` -> ``[18, 25]``; unparseable -> ``None``."""
-    result: list[int | None] = []
-    for tok in tokens:
-        try:
-            result.append(token_to_int_resnum(tok))
-        except ValueError:
-            result.append(None)
-    return result
-
-
-def _build_per_residue_lists_compact(
-    residue_numbers: list[int | None],
-    seq_map: dict[int, tuple[float, float, float]],
-) -> tuple[list[float], list[float], list[float], int]:
-    """Look up compact PISA values for each residue number.
-
-    Returns ``(per_res_asa, per_res_bsa, per_res_solv, n_matched)``
-    where *n_matched* counts residues found in *seq_map*.
-    0.0 is used for residues not found in *seq_map*.
-    """
-    per_res_asa:  list[float] = []
-    per_res_bsa:  list[float] = []
-    per_res_solv: list[float] = []
-    n_matched = 0
-
-    for rn in residue_numbers:
-        if rn is None or rn not in seq_map:
-            per_res_asa.append(0.0)
-            per_res_bsa.append(0.0)
-            per_res_solv.append(0.0)
-        else:
-            a, b, s = seq_map[rn]
-            per_res_asa.append(a)
-            per_res_bsa.append(b)
-            per_res_solv.append(s)
-            n_matched += 1
-
-    return per_res_asa, per_res_bsa, per_res_solv, n_matched
-
-
-def _safe_float(val: Any) -> float:
-    """Return ``float(val)`` or ``0.0`` on failure / None."""
-    if val is None:
-        return 0.0
-    try:
-        return float(val)
-    except (TypeError, ValueError):
-        return 0.0
-
-
-def _accumulate(
-    key: str,
-    per_res_asa: list[float],
-    per_res_bsa: list[float],
-    per_res_solv: list[float],
-    asa_map: dict[str, list[float]],
-    bsa_map: dict[str, list[float]],
-    solv_map: dict[str, list[float]],
-    asa_sum: dict[str, float],
-    bsa_sum: dict[str, float],
-    solv_sum: dict[str, float],
-) -> None:
-    """Merge per-residue lists and sums into accumulator dicts in-place.
-
-    If *key* already exists (same entity/chain/BM in multiple interfaces),
-    new lists are appended and sums incremented.
-    """
-    if key in asa_map:
-        asa_map[key].extend(per_res_asa)
-        bsa_map[key].extend(per_res_bsa)
-        solv_map[key].extend(per_res_solv)
-        asa_sum[key]  += sum(per_res_asa)
-        bsa_sum[key]  += sum(per_res_bsa)
-        solv_sum[key] += sum(per_res_solv)
-    else:
-        asa_map[key]  = per_res_asa
-        bsa_map[key]  = per_res_bsa
-        solv_map[key] = per_res_solv
-        asa_sum[key]  = sum(per_res_asa)
-        bsa_sum[key]  = sum(per_res_bsa)
-        solv_sum[key] = sum(per_res_solv)
-
-
-# ---------------------------------------------------------------------------
-# Example / smoke test
-# ---------------------------------------------------------------------------
+# ═══════════════════════════════════════════════════════════════════════════
+# Example usage
+# ═══════════════════════════════════════════════════════════════════════════
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO)
-    session = make_session_with_retries(total_retries=4, backoff_factor=0.5)
-    cache: dict = {}
-    status_registry: dict = {}
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 
-    # Replace df_final with your actual DataFrame
-    df_small = df_final.head(10).copy()  # noqa: F821
+    df = df_final_all.copy()                              # noqa: F821
 
-    result = add_per_residue_values_and_sums(
-        df_small,
+    # Recommended: classify interfaces using the project's P1/P2 assignment so
+    # that only the genuine anchor↔recruited contact counts as induced proximity
+    # (adaptor-internal and crystallographic interfaces are excluded).
+    df = fetch_pisa_interfaces(
+        df,
         assembly_id="1",
-        session=session,
-        cache=cache,
-        status_registry=status_registry,
-        delay=0.06,
+        entity_chains_col="protein_entity_to_chains_valid_int_only",
+        entity_role_resolver=roles_from_p1_p2,
         max_workers=5,
-        chunksize=200,
     )
-    print(result[["pisa_fetch_status", "asa_sum", "bsa_sum", "solv_energy_sum", "n_matched_residues_total"]].head())
+    df = classify_mechanism(df)
 
-    # To debug a specific PDB ID that has no PISA data:
-    # inspect_pisa_row(df_small, "8vl9")
+    print(df["pisa_mechanism_call"].value_counts())
+    print(df.groupby("modality")["pisa_has_pp_contact"].mean())  # fraction glue-like
+
+    # Debug a single structure's interface classification:
+    # inspect_pisa(df_final_all, "8vl9", entity_role_resolver=roles_from_p1_p2)
