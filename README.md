@@ -6,7 +6,7 @@ This repository focuses on building a structural database of induced proximity t
 
 ### Core Purpose
 
-- The project systematically searches and filters PDB structures to identify valid **ternary complexes** — three-body protein interactions where two proteins are brought into proximity by a small molecule ligand (induced proximity)
+- The project systematically searches and filters PDB structures to identify valid **ternary complexes**: three-body protein interactions where two proteins are brought into proximity by a small molecule ligand (induced proximity)
 - This is common in therapeutic approaches like **PROTACs** (Proteolysis Targeting Chimeras) and **Molecular Glues** (MGs)
 - This workflow systematically identifies and characterises such complexes from PDB entries, enabling structural insights into ligand-mediated protein interactions relevant to drug discovery.
 
@@ -20,6 +20,7 @@ This repository focuses on building a structural database of induced proximity t
 | `dataset_analysis.ipynb` | **Dataset overview.** Statistical and visual summary of the validated ternary complex database: structural distributions, temporal growth, E3 ligase and target landscapes, residue contact asymmetry, protein–ligand network diagrams, and E3–target co-occurrence matrix. |
 | `small_molecule_compound_analysis.ipynb` | **Small molecule analysis.** Drug development-oriented analysis of bridging compounds: physicochemical properties and drug-likeness, Murcko scaffold diversity, named fragment decomposition, cross-PDB binding interaction fingerprints, structural similarity and SAR landscape, and database connectivity. Consumes the companion lookup tables produced by the main pipeline. |
 | `binding_site_analysis.ipynb` | **Binding site characterisation.** In-depth analysis of binding site geometry and chemistry within ternary complexes: key residues, interaction types, and structural determinants of complex stability. |
+| `ubiquitination_analysis.ipynb` | **Ubiquitination site analysis.** Classification of known ubiquitination sites on recruited targets as accessible or excluded in the ternary complex context; E3 and E2 context grouping; evidence quality and cross-database confidence characterisation. |
 | `custom_subsetting_examples.ipynb` | **Subsetting recipes.** Recipe-style examples for filtering the database by ligand, resolution, organism, interface features, or custom criteria. |
 | `keyword_search_comparison.ipynb` | **Sensitivity/precision benchmark.** Compares the induced-proximity-derived collection against a naive PDB keyword search ("glue", "PROTAC", "degrad") to establish sensitivity, precision, and edge-case coverage. |
 
@@ -27,7 +28,7 @@ This repository focuses on building a structural database of induced proximity t
 
 | Script | Description |
 |--------|-------------|
-| `pdbe_pisa_data_retrieval.py` | Fetches per-residue ASA, BSA, and solvation energy values from PDBe PISA for binding-site residues. |
+| `pdbe_pisa_data_retrieval.py` | Fetches protein-protein interface data from PDBe PISA-lite. |
 | `pdbe_conservation_data_retrieval.py` | Retrieves evolutionary conservation scores from PDBe for binding-site residues. |
 
 ```
@@ -37,33 +38,36 @@ This repository focuses on building a structural database of induced proximity t
 │  ├─ dataset_analysis.ipynb
 │  ├─ small_molecule_compound_analysis.ipynb
 │  ├─ binding_site_analysis.ipynb
+│  ├─ ubiquitination_analysis.ipynb
 │  ├─ custom_subsetting_examples.ipynb
 │  └─ keyword_search_comparison.ipynb
-├─ src/
+├─ scripts/
 │  ├─ pdbe_conservation_data_retrieval.py
 │  └─ pdbe_pisa_data_retrieval.py
 ├─ external_data/
-│  ├─ mUbiSiDa_data_2013_10_22.xlsx        # Ubiquitination data — mUbiSiDa
-│  ├─ PSP_Ubiquitination_site_dataset.tsv  # Ubiquitination data — PhosphoSitePlus
-│  └─ ubiquitination_sites.csv             # Ubiquitination data — UbiNet 2.0
+│  ├─ mUbiSiDa_data_2013_10_22.xlsx        # Ubiquitination data (mUbiSiDa)
+│  ├─ PSP_Ubiquitination_site_dataset.tsv  # Ubiquitination data (PhosphoSitePlus)
+│  └─ ubiquitination_sites.csv             # Ubiquitination data (UbiNet 2.0)
 ├─ outputs/
 │  ├─ df_final_all.csv / .pkl              # Master validated ternary complex dataset
-│  ├─ df_mglue*.pkl / df_protac*.pkl / df_mhook*.pkl   # Modality subsets
+│  ├─ df_mglue*.pkl / df_bivalent/protac*.pkl / df_mhook*.pkl   # Modality subsets
 │  ├─ compound_fragments.csv / .pkl        # Fragment name → SMILES, InChI, InChIKey
 │  ├─ compound_scaffolds.csv / .pkl        # CCD code → Murcko scaffold descriptors
 │  ├─ compound_summary.csv / .pkl          # CCD code → identity, ~25 physchem props, cross-links
 │  ├─ compound_interactions.csv / .pkl     # Long-format: CCD × interaction type × atom × residue × count
 │  ├─ compound_similar_compounds.csv / .pkl  # Stereoisomers, same-scaffold, and similar CCD compounds
+│  ├─ accessible_ubi_sites.csv             # Accessible ubiquitination sites per recruited target
 │  └─ ...                                  # Conservation, PISA, and other intermediate outputs
 ├─ environment.yml
 ├─ uv.lock
+├─ assumptions.md                          # Technical reference: schema, naming conventions, gotchas
 ├─ LICENSE
 └─ README.md
 ```
 
-> **Note:** notebooks in `notebooks/` are the canonical, executable analyses. Use `outputs/` as the default I/O location (or adapt paths within the notebooks).
+> **Note:** notebooks in `notebooks/` are the canonical, executable analyses. Use `outputs/` as the default I/O location (or adapt paths within the notebooks). Before writing new code against the pipeline or its outputs, see [`assumptions.md`](./assumptions.md) for the full column schema, ID/key-format conventions, API details, and known edge cases.
 
-## Quick Start — Run Locally
+## Quick Start: Run Locally
 
 1. **Clone the repository:**
    ```bash
@@ -93,9 +97,10 @@ This repository focuses on building a structural database of induced proximity t
    Output files are written to `outputs/`.
 
 4. **Explore the data** with the analysis notebooks (all load from `outputs/`):
-   - `dataset_analysis.ipynb` — population-level statistics and visualisations
-   - `small_molecule_compound_analysis.ipynb` — compound-centric, drug-development analysis
-   - `binding_site_analysis.ipynb` — structural binding-site characterisation
+   - `dataset_analysis.ipynb`: population-level statistics and visualisations
+   - `small_molecule_compound_analysis.ipynb`: compound-centric, drug-development analysis
+   - `binding_site_analysis.ipynb`: structural binding-site characterisation
+   - `ubiquitination_analysis.ipynb`: ubiquitination site accessibility and E3/E2 context analysis
 
 **Optional:** Run notebooks programmatically:
 ```bash
@@ -134,17 +139,20 @@ The `PDB_induced_proximity_ternary_complexes` notebook is the primary execution 
 
 | Step | Description |
 |------|-------------|
-| 1 | **PDB search & metadata retrieval** — Advanced PDB API queries to identify candidate ternary complex structures. |
-| 2 | **Entity and ligand mapping** — Extract protein and ligand entity dictionaries, weights, chain assignments, and UniProt mappings. |
-| 3 | **Interface validation** — Confirm that bridging ligands genuinely contact ≥ 2 distinct interacting protein entities using PDBe bound-molecule data. |
-| 4 | **Biological annotation** — UniProt-based UPS (ubiquitination pathway) classification; P1/P2 role assignment; E3 ligase / target identification. |
-| 5.1–5.4 | **Enrichment annotation** — Frequency in PDB, compound role assignment, UniProt name lookup, UPS accession classification. |
-| 5.5 | **Small molecule compound annotation** — Four PDBe compound endpoints queried in parallel for every unique bridging CCD code (see below). Produces five companion lookup tables and one new `df_final` column. |
-| 5.6 | **Evolutionary conservation** — Per-residue conservation scores at binding-site residues via PDBe. |
-| 5.7 | **PDBe PISA interface data** — Per-residue ASA, BSA, and solvation energy for binding-site residues. |
-| 6 | **Dataset subsetting** — Modality-specific exports (`df_mglue`, `df_protac`, `df_mhook`) and UPS-filtered variants. |
+| 1 | **PDB search & metadata retrieval:** Advanced PDB API queries to identify candidate ternary complex structures. |
+| 2 | **Coarse complex filtering:** First round of inexpensive, metadata-only filtering to narrow down candidate ternary complex structures. |
+| 3 | **Entity and ligand mapping:** Extract protein and ligand entity dictionaries, weights, chain assignments, and UniProt mappings. |
+| 4 | **Interface validation:** Confirm that bridging ligands genuinely contact ≥ 2 distinct interacting protein entities using PDBe bound-molecule data. |
+| 5 | **Biological annotation:** UniProt-based UPS (ubiquitination pathway) classification; P1/P2 role assignment; E3 ligase / target identification. |
+| 5.1–5.4 | **Enrichment annotation:** Frequency in PDB, compound role assignment, UniProt name lookup, UPS accession classification. |
+| 5.5 | **Bound-molecule interaction retrieval.** Queries the PDBe bound-molecule-interactions endpoint for every bridging ligand instance, storing per-entity interaction type counts (H-bonds, hydrophobics, π-contacts, van der Waals, ionic, covalent) and per-residue detail in `bm_interaction_profile`. Covalent protein–ligand bonds — the defining feature of molecular hooks — are detected here. |
+| 5.6 | **Small molecule compound annotation.** Four PDBe compound endpoints queried in parallel for every unique bridging CCD code, producing five companion lookup tables (`compound_fragments`, `compound_scaffolds`, `compound_summary`, `compound_interactions`, `compound_similar_compounds`) and one new `df_final` column. |
+| 5.7 | **Evolutionary conservation:** Per-residue conservation scores at binding-site residues via PDBe. |
+| 5.8 | **PISA protein–protein interface retrieval.** Fetches polymer–polymer interface data from the PISA-lite API. Interfaces are classified using UPS-membership annotation (`ubi_uniprots`/`other_uniprots`) as the primary role resolver, correctly handling multi-subunit E3s and 4-body complexes. Stores all numeric metrics in a compact `pisa_data` dict column plus four scalar discriminators: `pisa_fetch_status`, `pisa_has_pp_contact`, `pisa_interface_significant`, `pisa_mechanism_call`. |
+| 6 | **Dataset subsetting.** Molecular hooks defined by the covalent protein–ligand bond flag (from Step 5.5). Single-residue entries are rescued into glues/PROTACs when they carry strong π-interactions or ≥ 2 H-bonds, or are higher-order (4-body+) complexes. Produces `df_mglue`, `df_bivalent`, `df_mhook` and UPS-filtered subsets (`df_mglue_ubipathway`, `df_protac_ubipathway`, `df_mhook_ubipathway`). |
 
-### Step 5.5 — Small Molecule Compound Annotation (detail)
+
+### Step 5.6: Small Molecule Compound Annotation (detail)
 
 Four PDBe endpoints are queried in a single parallel fetch (4 × N simultaneous requests for N unique CCD codes):
 
@@ -155,7 +163,7 @@ Four PDBe endpoints are queried in a single parallel fetch (4 × N simultaneous 
 | `/v2/compound/interaction/{ccd}` | Per-atom binding interaction fingerprint aggregated across all PDB entries containing the compound: interaction type × atom × residue type × occurrence count |
 | `/v2/compound/similarity/{ccd}` | Stereoisomers, same-Murcko-scaffold compounds, and structurally similar CCD compounds with similarity scores |
 
-**Output — five companion lookup tables** written to `outputs/`:
+**Output: five companion lookup tables** written to `outputs/`:
 
 | File | Key | Content |
 |------|-----|---------|
@@ -165,15 +173,24 @@ Four PDBe endpoints are queried in a single parallel fetch (4 × N simultaneous 
 | `compound_interactions.csv/pkl` | long format | `ccd_code`, `interaction_type`, `atom`, `residue`, `count` |
 | `compound_similar_compounds.csv/pkl` | long format | `source_ccd`, `relation`, `chem_comp_id`, `name`, `similarity_score` |
 
-**One new column in `df_final_all`:** `compound_fragment_names` — sorted list of fragment names for the bridging compound; join key into `compound_fragments`.
+**One new column in `df_final_all`:** `compound_fragment_names`: sorted list of fragment names for the bridging compound; join key into `compound_fragments`.
 
 ### Key Features
 
-- **Automated PDB mining** — systematic, reproducible identification of ternary complex candidates
-- **Validated interface detection** — structural confirmation at the level of individual bound-molecule instances
-- **Rich biological annotation** — UPS classification, P1/P2 role assignment, E3/target identification
-- **Pre-computed small molecule descriptors** — physicochemical properties, interaction fingerprints, scaffold/fragment decomposition, similarity, and cross-database links — no local cheminformatics installation required
-- **Analysis-ready outputs** — `df_final_all` and modality subsets load directly into all downstream analysis notebooks
+- **Automated PDB mining:** systematic, reproducible identification of ternary complex candidates
+- **Validated interface detection:** structural confirmation at the level of individual bound-molecule instances
+- **Rich biological annotation:** UPS classification, P1/P2 role assignment, E3/target identification
+- **Pre-computed small molecule descriptors:** physicochemical properties, interaction fingerprints, scaffold/fragment decomposition, similarity, and cross-database links; no local cheminformatics installation required
+- **Analysis-ready outputs:** `df_final_all` and modality subsets load directly into all downstream analysis notebooks
+
+### Modality Definitions
+
+| Subset | MW | Definition |
+|--------|----|------------|
+| `df_mglue` / `df_mglue_ubipathway` | 200–700 Da | Small-molecule glues with ≥ 2 residue contacts per protein, or single-residue contacts with strong π/H-bond interactions, or higher-order (4-body+) complexes. |
+| `df_bivalent` / `df_protac_ubipathway` | 700–1700 Da | Bifunctional degraders; same contact criteria as glues. |
+| `df_mhook` / `df_mhook_ubipathway` | 200–1700 Da | Covalent glues/hooks, defined by a covalent protein–ligand bond flag in `bm_interaction_profile`. |
+
 
 ---
 
@@ -221,7 +238,49 @@ Four PDBe endpoints are queried in a single parallel fetch (4 × N simultaneous 
 
 **Objective:** In-depth structural and chemical characterisation of binding sites within the validated ternary complexes.
 
-**How:** Analyses the geometric and chemical properties of binding sites, identifies key residues and interaction types contributing to ligand binding and complex stability, and generates plots illustrating the distribution of binding-site properties across the dataset.
+### Sections
+
+| Section | Title | What it shows |
+|---------|-------|---------------|
+| 1 | Overview & Scientific Purpose | Scope and analysis approach |
+| 2 | Site Descriptor Extraction | Per-site flat dataframe; hydrophobicity, charge, flexibility descriptors |
+| 3 | Sequence-Based Descriptors | Descriptor distributions by biological role and modality |
+| 4 | Residue Hotspot Analysis | Recurrent contact residues; amino acid over-representation |
+| 5 | Interface Geometry from PISA | PISA-lite P1–P2 interface metrics: area, significance, bond composition, stabilisation energy; mechanism call vs modality |
+| 6 | Ligand Interaction Profile | Per-entity interaction type profiles (P1/P2 and UPS/other views) from `bm_interaction_profile`; H-bond asymmetry index; water contacts; residue-level heatmap; summary statistics |
+| 7 | Conservation at Binding Sites | PDBe conservation scores at contact residues; UPS/target comparison |
+| 8 | Per-E3-Ligase Binding Site Profile | Normalised descriptor profiles across E3 ligases |
+| 9 | Druggability Proxy Scoring | Composite druggability score; distributions by role and modality |
+| 10 | Binding Site Clustering (PCA/UMAP) | Dimensionality reduction coloured by role, E3, and modality |
+| 11 | UniProt Binding Site Cross-Reference | Canonical UniProt binding site annotations joined to PDB contact data |
+| 12 | PDB-Observed vs UniProt-Annotated Overlap | Structural novelty quantification: fraction of contact residues absent from UniProt binary annotations |
+
+---
+
+## Notebook: `ubiquitination_analysis`
+
+**Objective:** Identify and characterise ubiquitination sites on recruited target proteins that are geometrically accessible to the E2~Ub conjugate in the ternary complex context.
+
+**Inputs:** Loads directly from the modality pkl files produced by the main pipeline (`df_mglue_ubipathway.pkl`, `df_protac_ubipathway.pkl`, `df_mhook_ubipathway.pkl`); no dependency on `binding_site_analysis.ipynb`.
+
+### Sections
+
+| Section | Title | What it shows |
+|---------|-------|---------------|
+| 1 | Overview & Scientific Purpose | Conceptual framework: exclusion zone definition, why sequence distance is not used for ranking, and E3/E2 context as the primary grouping variable |
+| 2 | Loading the Datasets | Reconstructs the per-site flat dataframe via `extract_site_descriptors()`; fetches UniProt PTM annotations via `add_ubi_sites()` |
+| 3 | External Ubiquitination Databases | Parses PhosphoSitePlus, mUbiSiDa, and Kim et al. 2011; prints per-database coverage against recruited targets |
+| 4 | PSP Quality Control: Isoform Mismatch Detection | Cross-checks PSP sequence context (±7 aa) against UniProt canonical sequences; flags and excludes accession or isoform discrepancies |
+| 5 | Evidence Quality & Cross-Database Confidence | Assigns PSP evidence tiers (LT biochemical / MS literature / MS CST / mUbiSiDa-only) and cross-database confirmation counts |
+| 6 | UPS Protein Role Sub-classification | Classifies each UPS protein as E2, scaffold/RING, or E3/substrate receptor by gene name; builds per-PDB composition table; reports E2–E3 co-occurrence |
+| 7 | Accessible Ubi Site Classification | Classifies all known ubi sites as: at-interface excluded, near-interface excluded (within `EXCLUSION_BUFFER` residues of any surface residue), or accessible |
+| 8 | Targets with No Ubiquitination Data | Identifies targets absent from all residue-level databases; distinguishes annotation gaps (Kim-positive) from unannotated proteins |
+| 9 | Accessible Ubi Sites per Target | Accessible site counts per target coloured by best evidence tier; stacked bar of site classification breakdown |
+| 10 | E3 and E2 Context Analysis | Fraction of targets with accessible sites per E3; E3 × target accessibility heatmap; E2–E3 co-occurrence table for structures with E2 annotation |
+| 11 | Modality Stratification | Stacked bar of ubi status (accessible / all excluded / no data) per modality, raw and normalised |
+| 12 | Evidence Quality of Accessible Sites | Evidence tier distribution and cross-database confirmation rate for all accessible sites; breakdown by modality and by E3 |
+| 13 | Accessible Ubi Sites Table | Full per-target listing of accessible sites with position, evidence tier, cross-database support, PSP sequence context, and E3 context; exported to `outputs/accessible_ubi_sites.csv` |
+| 14 | 3D Exclusion Zone Validation (Optional) | Downloads mmCIF coordinates and computes Cα distances for near-interface sites to validate the sequence-based exclusion buffer; flags potential over- or under-exclusions |
 
 ---
 
