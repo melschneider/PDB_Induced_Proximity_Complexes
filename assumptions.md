@@ -48,9 +48,9 @@ A Jupyter-based pipeline that mines the PDB for **induced-proximity ternary comp
 | 1 — Broad retrieval | cells 8–15 | PDBe Solr API | `pdb_data` (dict) | run-dependent (last observed ~28,000+ PDB IDs) |
 | 2 — First filtering | cells 16–21 | `pdb_data` | `df_pdbs_filtered__sharedligand_mw_ppi` | run-dependent (last observed ~10,200–10,300) |
 | 3 — Data wrangling | cells 22–34 | above | same df (3 columns added/reformatted) | no change |
-| 4 — Interface validation | cells 35–57 | above | `df_final` (min1res), `df_raw_min2res` (raw Step 4 min2res) | run-dependent |
-| 5 — Annotation (8 sub-steps, 5.1–5.8) | cells 58–111 | `df_final` | `df_final` (columns added in-place); `df_final_with_conservation`, `df_final_with_pisa` (separate, Steps 5.7/5.8) | no change to `df_final` row count |
-| 6 — Subsetting | cells 112–124 | `df_final` + `df_raw_min2res` | `df_mglue`, `df_bivalent` (saved name; in-memory var is `df_protac`), `df_mhook` + UPS-pathway-filtered variants | varies |
+| 4 — Interface validation | cells 35–50 | above | `df_final` (min1res), `df_raw_min2res` (raw Step 4 min2res) | run-dependent |
+| 5 — Annotation (8 sub-steps, 5.1–5.8) | cells 51–104 | `df_final` | `df_final` (columns added in-place); `df_final_with_conservation`, `df_final_with_pisa` (separate, Steps 5.7/5.8) | no change to `df_final` row count |
+| 6 — Subsetting | cells 105–117 | `df_final` + `df_raw_min2res` | `df_mglue`, `df_bivalent` (saved name; in-memory var is `df_protac`), `df_mhook` + UPS-pathway-filtered variants | varies |
 
 > Entry counts above are illustrative from a prior run and will drift as the PDB grows; treat as approximate and re-derive from the notebook's own printed output, not from this table.
 
@@ -58,14 +58,14 @@ A Jupyter-based pipeline that mines the PDB for **induced-proximity ternary comp
 
 | Sub-step | Cell | What it does | Required for Step 6.1? |
 |---|---|---|---|
-| 5.1 | 60 | Ligand PDB frequency | Yes |
-| 5.2 | 66 | P1/P2 role assignment, `interaction_type` | Yes |
-| 5.3 | 67 | UniProt name mapping | No (informational) |
-| 5.4 | (unheaded, follows 5.3 at cell 75) | UPS pathway protein set (`ubi_uniprots`/`other_uniprots`) | Yes |
-| 5.5 | 86 | Bound-molecule interaction retrieval (`bm_interaction_profile`) + covalent-bond assessment | **Yes — see critical note below** |
-| 5.6 | 90 | Small molecule compound annotation (5 lookup tables) | No |
-| 5.7 | 97 | Evolutionary conservation (optional, separate file) | No |
-| 5.8 | 103 | PDBePISA protein–protein interface (optional, separate file) | No |
+| 5.1 | 53 | Ligand PDB frequency | Yes |
+| 5.2 | 59 | P1/P2 role assignment, `interaction_type` | Yes |
+| 5.3 | 60 | UniProt name mapping | No (informational) |
+| 5.4 | (unheaded, follows 5.3 at cell 68) | UPS pathway protein set (`ubi_uniprots`/`other_uniprots`) | Yes |
+| 5.5 | 79 | Bound-molecule interaction retrieval (`bm_interaction_profile`) + covalent-bond assessment | **Yes — see critical note below** |
+| 5.6 | 83 | Small molecule compound annotation (5 lookup tables) | No |
+| 5.7 | 90 | Evolutionary conservation (optional, separate file) | No |
+| 5.8 | 96 | PDBePISA protein–protein interface (optional, separate file) | No |
 
 **Critical — Step 5.5 is a hard dependency of Step 6.1, unlike 5.6/5.7/5.8.** Steps 5.7 (conservation) and 5.8 (PISA) are genuinely optional, computationally expensive, and produce separate output files (`df_final_with_conservation.pkl`, `df_final_with_pisa.pkl`) that do **not** feed back into `df_final` or Step 6. Step 5.5 is different: it writes `bm_interaction_profile` directly onto `df_final`, and its cell also defines `covalent_bm_ids()` / `row_has_covalent_bond()`, which Step 6.1 calls directly (`df_final[df_final.apply(row_has_covalent_bond, axis=1)]`). **Running Step 6.1 in a fresh kernel without first executing Step 5.5 raises `NameError: row_has_covalent_bond is not defined`.**
 
@@ -102,7 +102,7 @@ df_mglue, df_protac (df_bivalent), df_mhook
     └─[Step 6.1, filter_by_uniprot_set]──→ df_mglue_ubipathway, df_protac_ubipathway, df_mhook_ubipathway
 ```
 
-**Important:** `df_raw_min2res` (cell 38) is the raw Step 4 output with no Step 5 annotations. `df_final_min2res` (cell 117 onwards) is the fully-annotated subset, created by `filter_min_residues(df_final, df_raw_min2res)`. Never use `df_raw_min2res` for analysis or annotation.
+**Important:** `df_raw_min2res` (cell 38) is the raw Step 4 output with no Step 5 annotations. `df_final_min2res` (cell 110 onwards) is the fully-annotated subset, created by `filter_min_residues(df_final, df_raw_min2res)`. Never use `df_raw_min2res` for analysis or annotation.
 
 All Step 5 annotations (`frequency_in_pdb`, `anchored_proteins_P1`, `interaction_type`, `ubi_uniprots`, `bm_interaction_profile`, etc.) are applied to **`df_final`** (the min-1-residue dataset), not only to `df_final_min2res`. `df_raw_min2res` carries none of these annotations.
 
@@ -332,12 +332,12 @@ These objects are created once and reused; new code must not re-create them blin
 | Object | Created in | Type | Purpose |
 |--------|-----------|------|---------|
 | `session` | Step 4 (cell 38) | `requests.Session` | Shared across all binding-site API calls with retry adapter mounted. **Also reused directly (not re-created) by Step 5.5's `fetch_bm_interaction_profile`.** A *separate* session is created inside the PISA script via `make_session()` when Step 5.8 is run — it does not reuse the Step 4 `session` object by default, though one can be passed in explicitly. |
-| `ligand_frequency_cache` | Step 5.1 (cell 61) | dict | `{ccd_code: int}`. Survives kernel restarts implicitly only if notebook is not re-run from scratch. |
-| `ubi_uniprot_accessions` | Step 5.4 (cell ~81) | set | All UPS UniProt accessions. Used in Step 5.4 annotations and Step 6 pathway filtering (`filter_by_uniprot_set`). |
-| `ubi_uniprot_dict` | Step 5.4 (cell ~76) | dict | `{accession: protein_full_name}`. Saved to `../outputs/ubi_uniprot_dict.json`. |
-| `accession_to_entry_name` | Step 5.3 (cell 73) | dict | `{uniprot_accession: entry_name}`. Not saved to disk; re-fetched on re-run. |
-| `compound_lookup` | Step 5.6 (cell 91) | dict | `{ccd_code: {endpoint: data}}`. Not saved to disk. |
-| `covalent_bm_ids`, `row_has_covalent_bond` | Step 5.5 (cell 89) | functions | Not data objects, but module-level functions defined in a notebook cell rather than an importable script — Step 6.1 calls `row_has_covalent_bond` directly and will `NameError` if Step 5.5 hasn't run in the current kernel. |
+| `ligand_frequency_cache` | Step 5.1 (cell 54) | dict | `{ccd_code: int}`. Survives kernel restarts implicitly only if notebook is not re-run from scratch. |
+| `ubi_uniprot_accessions` | Step 5.4 (cell ~74) | set | All UPS UniProt accessions. Used in Step 5.4 annotations and Step 6 pathway filtering (`filter_by_uniprot_set`). |
+| `ubi_uniprot_dict` | Step 5.4 (cell ~69) | dict | `{accession: protein_full_name}`. Saved to `../outputs/ubi_uniprot_dict.json`. |
+| `accession_to_entry_name` | Step 5.3 (cell 66) | dict | `{uniprot_accession: entry_name}`. Not saved to disk; re-fetched on re-run. |
+| `compound_lookup` | Step 5.6 (cell 84) | dict | `{ccd_code: {endpoint: data}}`. Not saved to disk. |
+| `covalent_bm_ids`, `row_has_covalent_bond` | Step 5.5 (cell 82) | functions | Not data objects, but module-level functions defined in a notebook cell rather than an importable script — Step 6.1 calls `row_has_covalent_bond` directly and will `NameError` if Step 5.5 hasn't run in the current kernel. |
 
 ---
 
@@ -553,7 +553,7 @@ row_has_covalent_bond(row)        # bool
 
 4. **`bm_interaction_profile` and `residues_involvement` use different residue numbering systems within their respective values** — `residues_involvement` labels are sequence-position-derived (`"99E"`), while `bm_interaction_profile["by_entity_residues"]` entries carry `author_residue_number` directly from the PDB author numbering. Don't assume these two numbers always agree for the same physical residue without checking.
 
-5. **`df_raw_min2res` (cell 38) ≠ `df_final_min2res` (cell 117+).** `df_raw_min2res` is the undecorated Step 4 output used only as a membership filter in Step 6; it has no Step 5 annotations. `df_final_min2res` is a row-subset of `df_final` and carries all annotations. Never use `df_raw_min2res` for analysis.
+5. **`df_raw_min2res` (cell 38) ≠ `df_final_min2res` (cell 110+).** `df_raw_min2res` is the undecorated Step 4 output used only as a membership filter in Step 6; it has no Step 5 annotations. `df_final_min2res` is a row-subset of `df_final` and carries all annotations. Never use `df_raw_min2res` for analysis.
 
 6. **`ubi_uniprots` values are plain strings (not lists).** `protein_entity_to_uniprot_primary_valid_int_only` already unwrapped lists in Step 3.
 

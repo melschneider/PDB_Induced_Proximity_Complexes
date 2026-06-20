@@ -203,7 +203,7 @@ Four PDBe endpoints are queried in a single parallel fetch (4 × N simultaneous 
 | Section | Title | What it shows |
 |---------|-------|---------------|
 | 1 | Overview & Scientific Purpose | Scope, datasets loaded, and how to interpret each analysis |
-| 2 | Loading the Datasets | Loads `df_final_all`, modality subsets, and UPS-filtered variants; prints coverage summary |
+| 2 | Loading the Datasets | Loads `df_final_all`, modality subsets, and UPS-filtered variants; **Key Numbers at a Glance** (one-screen KPI snapshot) and **Quick Composition Counts** (deposition year, assembly type, experimental method, UniProt accession coverage) |
 | 3 | Structural & Ligand Distributions | Deposition year, resolution, and ligand MW distributions across modalities |
 | 4 | Temporal Growth of the Field | Cumulative deposition curves by modality and experimental method; cryo-EM vs. X-ray trends |
 | 5 | E3 Ligase Landscape | E3 ligase frequency, target diversity per E3, and UPS protein role classification (P1/P2 structural view vs. biological identity) |
@@ -212,6 +212,9 @@ Four PDBe endpoints are queried in a single parallel fetch (4 × N simultaneous 
 | 8 | Residue Contact Asymmetry | P1/P2 and UPS/target contact count distributions, box plots, ratio histograms, scatter plots, and UniProt-coloured global scatter |
 | 9 | Protein–Ligand Network Diagrams | Interactive bipartite networks (protein ↔ ligand) per modality, node-sized by structural frequency |
 | 10 | E3–Target Pair Co-occurrence Matrix | Heatmap of all observed E3–target structural pairs; actionable "knowledge map" of the field |
+| 11 | Key Takeaways | Auto-generated headline bullets (most-characterised E3, most versatile/recurrent compound, P1/P2 and UPS/other contact-ratio summary by modality, etc.), computed from the dataframes built earlier in the notebook |
+
+Helper/plotting-function cells are collapsed by default (click to expand) so the notebook reads as narrative + charts; export a fully code-free version with `jupyter nbconvert --to html --no-input dataset_analysis.ipynb`.
 
 ---
 
