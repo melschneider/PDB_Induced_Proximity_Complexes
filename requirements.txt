@@ -5,6 +5,7 @@ pathlib
 numpy
 pandas
 scipy
+scikit-learn
 prody
 biopython
 matplotlib

@@ -8,6 +8,7 @@ outputs/
 *.chat
 nbi.mcp.temp.json
 .gitattributes
+.claude
 notebooks/PDB_induced_proximity_ternary_complexes-Copy1.ipynb
 notebooks/PDB_induced_proximity_ternary_complexes-copy2.ipynb
 notebooks/PDB_ternary_complexes_MGDs_PROTACs.ipynb
@@ -221,5 +222,8 @@ cython_debug/
 marimo/_static/
 marimo/_lsp/
 __marimo__/
+# Ignore secrets in '.env'
+.env
+
 # Ignore secrets in '.env'
 .env

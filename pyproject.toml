@@ -20,5 +20,6 @@ dependencies = [
   "ipykernel",
   "papermill",
   "pip",
-  "ipython_genutils"
+  "ipython_genutils",
+  "scikit-learn>=1.8.0",
 ]
