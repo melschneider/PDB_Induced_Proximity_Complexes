@@ -21,7 +21,6 @@ This repository focuses on building a structural database of induced proximity t
 | `small_molecule_compound_analysis.ipynb` | **Small molecule analysis.** Drug development-oriented analysis of bridging compounds: physicochemical properties and drug-likeness, Murcko scaffold diversity, named fragment decomposition, cross-PDB binding interaction fingerprints, structural similarity and SAR landscape, and database connectivity. Consumes the companion lookup tables produced by the main pipeline. |
 | `binding_site_analysis.ipynb` | **Binding site characterisation.** In-depth analysis of binding site geometry and chemistry within ternary complexes: key residues, interaction types, and structural determinants of complex stability. |
 | `ubiquitination_analysis.ipynb` | **Ubiquitination site analysis.** Classification of known ubiquitination sites on recruited targets as accessible or excluded in the ternary complex context; E3 and E2 context grouping; evidence quality and cross-database confidence characterisation. |
-| `custom_subsetting_examples.ipynb` | **Subsetting recipes.** Recipe-style examples for filtering the database by ligand, resolution, organism, interface features, or custom criteria. |
 | `keyword_search_comparison.ipynb` | **Sensitivity/precision benchmark.** Compares the induced-proximity-derived collection against a naive PDB keyword search ("glue", "PROTAC", "degrad") to establish sensitivity, precision, and edge-case coverage. |
 
 ### Scripts (Data Retrieval)
@@ -39,7 +38,6 @@ This repository focuses on building a structural database of induced proximity t
 │  ├─ small_molecule_compound_analysis.ipynb
 │  ├─ binding_site_analysis.ipynb
 │  ├─ ubiquitination_analysis.ipynb
-│  ├─ custom_subsetting_examples.ipynb
 │  └─ keyword_search_comparison.ipynb
 ├─ scripts/
 │  ├─ pdbe_conservation_data_retrieval.py
