@@ -353,5 +353,27 @@ class PDBConservationRetriever:
         df_enriched['highly_conserved_binding_residues_per_entity'] = high_col
         df_enriched['detailed_conservation_data'] = detail_col
 
-        logger.info(f"Successfully processed {sum(df_enriched['conservation_data_available'])} entries with conservation data")
+# ── Coverage audit: distinguish API response from actual score matches ──
+        _avg = df_enriched['avg_binding_conservation_per_entity']
+        _non_null = lambda d: sum(v is not None for v in d.values()) if isinstance(d, dict) else 0
+        _total    = lambda d: len(d) if isinstance(d, dict) else 0
+
+        n                = len(df_enriched)
+        entries_api_ok   = int(df_enriched['conservation_data_available'].sum())
+        entries_scored   = int((_avg.apply(_non_null) > 0).sum())
+        total_sites      = int(_avg.apply(_total).sum())
+        scored_sites     = int(_avg.apply(_non_null).sum())
+
+        logger.info(
+            f"Conservation coverage — "
+            f"API responded: {entries_api_ok}/{n} entries "
+            f"({100*entries_api_ok/n:.1f}%); "
+            f"residue-position matches (non-null avg score): {entries_scored}/{n} entries "
+            f"({100*entries_scored/n:.1f}%), "
+            f"{scored_sites}/{total_sites} binding sites "
+            f"({100*scored_sites/total_sites:.1f}% of sites)"
+            if total_sites > 0 else
+            f"Conservation coverage — API responded: {entries_api_ok}/{n}; no binding sites to score."
+        )
+        
         return df_enriched
