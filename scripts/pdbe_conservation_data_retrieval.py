@@ -118,10 +118,34 @@ class PDBConservationRetriever:
     def extract_residue_number(self, residue_str: str) -> Optional[int]:
         """Extract numeric position from a residue string (e.g., '99E' -> 99)."""
         try:
-            numeric_part = ''.join(filter(str.isdigit, residue_str))
+            numeric_part = ''.join(filter(str.isdigit, str(residue_str)))
             return int(numeric_part) if numeric_part else None
         except ValueError:
             return None
+
+    def parse_pp_residues(self, pp_residues: Any) -> Dict[str, List]:
+        """
+        Parse the protein–protein interface residue mapping into
+        {entity_id: [residue_positions]}.
+
+        Accepts a dict, a JSON string, or a Python-literal string (the PISA
+        `ip_residues_by_entity` value, which may arrive as a real dict from a
+        pickle or as a stringified dict from a CSV round-trip). Returns {} for
+        anything unusable (e.g. when the PISA step was not run).
+        """
+        if pp_residues is None:
+            return {}
+        if isinstance(pp_residues, dict):
+            return pp_residues
+        if isinstance(pp_residues, str) and pp_residues.strip():
+            for parser in (json.loads, ast.literal_eval):
+                try:
+                    parsed = parser(pp_residues)
+                    if isinstance(parsed, dict):
+                        return parsed
+                except (ValueError, SyntaxError, json.JSONDecodeError):
+                    continue
+        return {}
 
     # ---------------------------
     # Retrieval (compact, cached)
@@ -205,16 +229,25 @@ class PDBConservationRetriever:
     def process_single_entry(self, row_data: Tuple) -> Dict:
         """
         Process a single row.
-        row_data: (index, pdb_id, valid_entities_str, residues_involvement_val)
+        row_data: (index, pdb_id, valid_entities_str, residues_involvement_val,
+                   pp_residues_by_entity)
+
+        `pp_residues_by_entity` is an optional {entity_id: [label_seq_id, ...]}
+        mapping of protein–protein interface residues (from the PISA step, Step
+        5.7). When supplied, conservation is ALSO scored at those residues using
+        the very same per-(pdb, entity) score map fetched for the protein–ligand
+        binding site — so the second layer costs no extra API calls.
         """
-        idx, pdb_id, valid_entities_str, residues_involvement_val = row_data
+        (idx, pdb_id, valid_entities_str,
+         residues_involvement_val, pp_residues_by_entity) = row_data
 
         result = {
             'index': idx,
             'pdb_id': pdb_id,
             'conservation_data_retrieved': False,
             'entities_processed': {},          # entity_id -> set/list of bm ids
-            'binding_site_conservation': {},   # "<entity> - <bm>" -> detail dict
+            'binding_site_conservation': {},   # "<entity> - <bm>" -> detail dict (protein–ligand)
+            'pp_conservation': {},             # entity_id -> detail dict (protein–protein)
         }
 
         valid_entities = self.parse_valid_entities(valid_entities_str)
@@ -222,9 +255,8 @@ class PDBConservationRetriever:
             return result
 
         binding_sites = self.parse_binding_sites(residues_involvement_val)
-        if not binding_sites:
-            return result
 
+        # ── Layer 1: protein–ligand binding-site conservation ───────────────
         for key, binding_residues in binding_sites.items():
             if not isinstance(binding_residues, list):
                 continue
@@ -253,6 +285,34 @@ class PDBConservationRetriever:
                     'conservation_stats': binding_conservation,
                 }
 
+        # ── Layer 2: protein–protein interface conservation (optional) ──────
+        # Reuses the cached score map per (pdb, entity); no additional requests.
+        pp_residues_by_entity = self.parse_pp_residues(pp_residues_by_entity)
+        for entity_id, pp_residues in pp_residues_by_entity.items():
+            entity_id = str(entity_id).strip()
+            if entity_id not in valid_entities:
+                continue
+            # Normalise residue positions to strings so the shared
+            # calculate_binding_site_conservation() residue parser handles them.
+            pp_residue_labels = [str(r) for r in (pp_residues or [])]
+            if not pp_residue_labels:
+                continue
+
+            score_map = self.fetch_score_map(pdb_id, entity_id)   # cached
+            if score_map:
+                result['conservation_data_retrieved'] = True
+                result['entities_processed'].setdefault(entity_id, set())
+
+                pp_conservation = self.calculate_binding_site_conservation(
+                    score_map, pp_residue_labels
+                )
+
+                result['pp_conservation'][entity_id] = {
+                    'entity_id': entity_id,
+                    'interface_residues': pp_residues,
+                    'conservation_stats': pp_conservation,
+                }
+
         result['entities_processed'] = {
             ent: sorted(list(bms)) for ent, bms in result['entities_processed'].items()
         }
@@ -262,23 +322,52 @@ class PDBConservationRetriever:
     # DataFrame enrichment
     # ---------------------------
     def enrich_dataframe_with_conservation(self, df: pd.DataFrame,
-                                           progress_every: int = 1000) -> pd.DataFrame:
+                                           progress_every: int = 1000,
+                                           pisa_residues: Optional[Dict[str, Any]] = None
+                                           ) -> pd.DataFrame:
         """
         Enrich the input dataframe with conservation columns.
 
-        Output columns:
+        Protein–ligand binding-site conservation (always produced):
             - conservation_data_available: bool
             - entities_with_conservation: {entity_id: [bm_ids]}
             - avg_binding_conservation_per_entity: {"<entity> - <bm>": float|None}
             - max_binding_conservation_per_entity: {"<entity> - <bm>": float|None}
             - highly_conserved_binding_residues_per_entity: {"<entity> - <bm>": int}
             - detailed_conservation_data: {"<entity> - <bm>": {...}}
+
+        Protein–protein interface conservation (always produced; populated only
+        when `pisa_residues` is supplied — otherwise empty dicts):
+            - avg_pp_conservation_per_entity: {entity_id: float|None}
+            - max_pp_conservation_per_entity: {entity_id: float|None}
+            - highly_conserved_pp_residues_per_entity: {entity_id: int}
+            - detailed_pp_conservation_data: {entity_id: {...}}
+
+        Parameters
+        ----------
+        pisa_residues
+            OPTIONAL second-layer input. A mapping ``{pdb_id: {entity_id:
+            [label_seq_id, ...]}}`` of protein–protein interface residues, taken
+            from the PISA step's ``pisa_data["ip_residues_by_entity"]`` (Step
+            5.7). When provided, conservation is also scored at the P-P interface
+            using the SAME per-(pdb, entity) score map already fetched for the
+            protein–ligand site — no additional API calls are made. When omitted,
+            only the protein–ligand layer is computed and the four ``*_pp_*``
+            columns are present but empty. Keyed by ``pdb_id`` so it can be built
+            from the separate ``df_final_with_pisa`` output without carrying any
+            PISA columns into ``df_final_with_conservation``.
         """
-        logger.info(f"Processing {len(df)} entries for conservation data "
-                    f"(max_workers={self.max_workers}, delay={self.delay}s)...")
+        pp_enabled = bool(pisa_residues)
+        pisa_residues = pisa_residues or {}
+        logger.info(
+            f"Processing {len(df)} entries for conservation data "
+            f"(max_workers={self.max_workers}, delay={self.delay}s; "
+            f"protein–protein layer: {'on' if pp_enabled else 'off'})..."
+        )
 
         row_data = [
-            (idx, row['pdb_id'], row['valid_entity_sequences'], row['residues_involvement'])
+            (idx, row['pdb_id'], row['valid_entity_sequences'], row['residues_involvement'],
+             pisa_residues.get(row['pdb_id'], {}) if pp_enabled else {})
             for idx, row in df.iterrows()
         ]
 
@@ -301,6 +390,7 @@ class PDBConservationRetriever:
                         'index': idx, 'pdb_id': None,
                         'conservation_data_retrieved': False,
                         'entities_processed': {}, 'binding_site_conservation': {},
+                        'pp_conservation': {},
                     }
                 done += 1
                 if progress_every and done % progress_every == 0:
@@ -310,11 +400,13 @@ class PDBConservationRetriever:
         df_enriched = df.copy()
 
         avail_col, ent_col, avg_col, max_col, high_col, detail_col = [], [], [], [], [], []
+        pp_avg_col, pp_max_col, pp_high_col, pp_detail_col = [], [], [], []
         for i in df_enriched.index:
             r = records.get(i)
             if r is None:
                 avail_col.append(False); ent_col.append({})
                 avg_col.append({}); max_col.append({}); high_col.append({}); detail_col.append({})
+                pp_avg_col.append({}); pp_max_col.append({}); pp_high_col.append({}); pp_detail_col.append({})
                 continue
             bsc = r['binding_site_conservation']
             avail_col.append(r['conservation_data_retrieved'])
@@ -324,6 +416,12 @@ class PDBConservationRetriever:
             high_col.append({k: v['conservation_stats']['highly_conserved_binding_residues'] for k, v in bsc.items()})
             detail_col.append(bsc)
 
+            ppc = r.get('pp_conservation', {})
+            pp_avg_col.append({k: v['conservation_stats']['avg_binding_site_conservation'] for k, v in ppc.items()})
+            pp_max_col.append({k: v['conservation_stats']['max_binding_site_conservation'] for k, v in ppc.items()})
+            pp_high_col.append({k: v['conservation_stats']['highly_conserved_binding_residues'] for k, v in ppc.items()})
+            pp_detail_col.append(ppc)
+
         df_enriched['conservation_data_available'] = avail_col
         df_enriched['entities_with_conservation'] = ent_col
         df_enriched['avg_binding_conservation_per_entity'] = avg_col
@@ -331,11 +429,16 @@ class PDBConservationRetriever:
         df_enriched['highly_conserved_binding_residues_per_entity'] = high_col
         df_enriched['detailed_conservation_data'] = detail_col
 
+        df_enriched['avg_pp_conservation_per_entity'] = pp_avg_col
+        df_enriched['max_pp_conservation_per_entity'] = pp_max_col
+        df_enriched['highly_conserved_pp_residues_per_entity'] = pp_high_col
+        df_enriched['detailed_pp_conservation_data'] = pp_detail_col
+
         # ── Coverage audit ──
-        _avg = df_enriched['avg_binding_conservation_per_entity']
         _non_null = lambda d: sum(v is not None for v in d.values()) if isinstance(d, dict) else 0
         _total = lambda d: len(d) if isinstance(d, dict) else 0
 
+        _avg = df_enriched['avg_binding_conservation_per_entity']
         n = len(df_enriched)
         entries_api_ok = int(df_enriched['conservation_data_available'].sum())
         entries_scored = int((_avg.apply(_non_null) > 0).sum())
@@ -344,13 +447,28 @@ class PDBConservationRetriever:
 
         if total_sites > 0:
             logger.info(
-                f"Conservation coverage — API responded: {entries_api_ok}/{n} entries "
+                f"Conservation coverage (protein–ligand) — API responded: {entries_api_ok}/{n} entries "
                 f"({100*entries_api_ok/n:.1f}%); residue-position matches (non-null avg score): "
                 f"{entries_scored}/{n} entries ({100*entries_scored/n:.1f}%), "
                 f"{scored_sites}/{total_sites} binding sites ({100*scored_sites/total_sites:.1f}% of sites)"
             )
         else:
-            logger.info(f"Conservation coverage — API responded: {entries_api_ok}/{n}; no binding sites to score.")
+            logger.info(f"Conservation coverage (protein–ligand) — API responded: {entries_api_ok}/{n}; no binding sites to score.")
+
+        if pp_enabled:
+            _pp_avg = df_enriched['avg_pp_conservation_per_entity']
+            pp_total = int(_pp_avg.apply(_total).sum())
+            pp_scored = int(_pp_avg.apply(_non_null).sum())
+            pp_entries = int((_pp_avg.apply(_non_null) > 0).sum())
+            if pp_total > 0:
+                logger.info(
+                    f"Conservation coverage (protein–protein) — "
+                    f"{pp_entries}/{n} entries with ≥1 scored interface entity; "
+                    f"{pp_scored}/{pp_total} interface entities scored "
+                    f"({100*pp_scored/pp_total:.1f}%)"
+                )
+            else:
+                logger.info("Conservation coverage (protein–protein) — no PISA interface residues to score.")
 
         return df_enriched
 

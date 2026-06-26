@@ -27,8 +27,8 @@ This repository focuses on building a structural database of induced proximity t
 
 | Script | Description |
 |--------|-------------|
-| `pdbe_pisa_data_retrieval.py` | Fetches protein-protein interface data from PDBe PISA-lite. |
-| `pdbe_conservation_data_retrieval.py` | Retrieves evolutionary conservation scores from PDBe for binding-site residues. |
+| `pdbe_pisa_data_retrieval.py` | Fetches protein-protein interface data from PDBe PISA-lite, including the per-entity interface residues (consumed by the conservation step). |
+| `pdbe_conservation_data_retrieval.py` | Retrieves evolutionary conservation scores from PDBe for both protein–ligand and (optionally) protein–protein binding-site residues. |
 
 ```
 / (repo root)
@@ -145,8 +145,8 @@ The `PDB_induced_proximity_ternary_complexes` notebook is the primary execution 
 | 5.1–5.4 | **Enrichment annotation:** Frequency in PDB, compound role assignment, UniProt name lookup, UPS accession classification. |
 | 5.5 | **Bound-molecule interaction retrieval.** Queries the PDBe bound-molecule-interactions endpoint for every bridging ligand instance, storing per-entity interaction type counts (H-bonds, hydrophobics, π-contacts, van der Waals, ionic, covalent) and per-residue detail in `bm_interaction_profile`. Covalent protein–ligand bonds — the defining feature of molecular hooks — are detected here. |
 | 5.6 | **Small molecule compound annotation.** Four PDBe compound endpoints queried in parallel for every unique bridging CCD code, producing five companion lookup tables (`compound_fragments`, `compound_scaffolds`, `compound_summary`, `compound_interactions`, `compound_similar_compounds`) and one new `df_final` column. |
-| 5.7 | **Evolutionary conservation:** Per-residue conservation scores at binding-site residues via PDBe. |
-| 5.8 | **PISA protein–protein interface retrieval.** Fetches polymer–polymer interface data from the PISA-lite API. Interfaces are classified using UPS-membership annotation (`ubi_uniprots`/`other_uniprots`) as the primary role resolver, correctly handling multi-subunit E3s and 4-body complexes. Stores all numeric metrics in a compact `pisa_data` dict column plus four scalar discriminators: `pisa_fetch_status`, `pisa_has_pp_contact`, `pisa_interface_significant`, `pisa_mechanism_call`. |
+| 5.7 | **PISA protein–protein interface retrieval.** Fetches polymer–polymer interface data from the PISA-lite API. Interfaces are classified using UPS-membership annotation (`ubi_uniprots`/`other_uniprots`) as the primary role resolver, correctly handling multi-subunit E3s and 4-body complexes. Stores all numeric metrics in a compact `pisa_data` dict column plus four scalar discriminators: `pisa_fetch_status`, `pisa_has_pp_contact`, `pisa_interface_significant`, `pisa_mechanism_call`. Also records the protein–protein interface residues per entity (`pisa_data["ip_residues_by_entity"]`) for use by Step 5.8. |
+| 5.8 | **Evolutionary conservation:** Per-residue conservation scores via PDBe at two binding surfaces: the protein–ligand binding-site residues, and — when Step 5.7 has been run — the protein–protein interface residues (a second conservation layer scored from the same cached per-entity data, at no extra API cost). |
 | 6 | **Dataset subsetting.** Molecular hooks defined by the covalent protein–ligand bond flag (from Step 5.5). Single-residue entries are rescued into glues/PROTACs when they carry strong π-interactions or ≥ 2 H-bonds, or are higher-order (4-body+) complexes. Produces `df_mglue`, `df_bivalent`, `df_mhook` and UPS-filtered subsets (`df_mglue_ubipathway`, `df_protac_ubipathway`, `df_mhook_ubipathway`). |
 
 
@@ -249,7 +249,7 @@ Helper/plotting-function cells are collapsed by default (click to expand) so the
 | 4 | Residue Hotspot Analysis | Recurrent contact residues; amino acid over-representation |
 | 5 | Interface Geometry from PISA | PISA-lite P1–P2 interface metrics: area, significance, bond composition, stabilisation energy; mechanism call vs modality |
 | 6 | Ligand Interaction Profile | Per-entity interaction type profiles (P1/P2 and UPS/other views) from `bm_interaction_profile`; H-bond asymmetry index; water contacts; residue-level heatmap; summary statistics |
-| 7 | Conservation at Binding Sites | PDBe conservation scores at contact residues; UPS/target comparison |
+| 7 | Conservation at Binding Sites | PDBe conservation scores at contact residues; UPS/target comparison. **7.1** adds a protein–protein interface conservation layer (from the PISA interface residues), including a protein–ligand vs protein–protein conservation comparison |
 | 8 | Per-E3-Ligase Binding Site Profile | Normalised descriptor profiles across E3 ligases |
 | 9 | Druggability Proxy Scoring | Composite druggability score; distributions by role and modality |
 | 10 | Binding Site Clustering (PCA/UMAP) | Dimensionality reduction coloured by role, E3, and modality |

@@ -49,7 +49,7 @@ A Jupyter-based pipeline that mines the PDB for **induced-proximity ternary comp
 | 2 — First filtering | cells 16–21 | `pdb_data` | `df_pdbs_filtered__sharedligand_mw_ppi` | run-dependent (last observed ~10,200–10,300) |
 | 3 — Data wrangling | cells 22–34 | above | same df (3 columns added/reformatted) | no change |
 | 4 — Interface validation | cells 35–50 | above | `df_final` (min1res), `df_raw_min2res` (raw Step 4 min2res) | run-dependent |
-| 5 — Annotation (8 sub-steps, 5.1–5.8) | cells 51–104 | `df_final` | `df_final` (columns added in-place); `df_final_with_conservation`, `df_final_with_pisa` (separate, Steps 5.7/5.8) | no change to `df_final` row count |
+| 5 — Annotation (8 sub-steps, 5.1–5.8) | cells 49–104 | `df_final` | `df_final` (columns added in-place); `df_final_with_conservation`, `df_final_with_pisa` (separate, Steps 5.7/5.8) | no change to `df_final` row count |
 | 6 — Subsetting | cells 105–117 | `df_final` + `df_raw_min2res` | `df_mglue`, `df_bivalent` (saved name; in-memory var is `df_protac`), `df_mhook` + UPS-pathway-filtered variants | varies |
 
 > Entry counts above are illustrative from a prior run and will drift as the PDB grows; treat as approximate and re-derive from the notebook's own printed output, not from this table.
@@ -58,16 +58,16 @@ A Jupyter-based pipeline that mines the PDB for **induced-proximity ternary comp
 
 | Sub-step | Cell | What it does | Required for Step 6.1? |
 |---|---|---|---|
-| 5.1 | 53 | Ligand PDB frequency | Yes |
-| 5.2 | 59 | P1/P2 role assignment, `interaction_type` | Yes |
-| 5.3 | 60 | UniProt name mapping | No (informational) |
-| 5.4 | (unheaded, follows 5.3 at cell 68) | UPS pathway protein set (`ubi_uniprots`/`other_uniprots`) | Yes |
-| 5.5 | 79 | Bound-molecule interaction retrieval (`bm_interaction_profile`) + covalent-bond assessment | **Yes — see critical note below** |
-| 5.6 | 83 | Small molecule compound annotation (5 lookup tables) | No |
-| 5.7 | 90 | Evolutionary conservation (optional, separate file) | No |
-| 5.8 | 96 | PDBePISA protein–protein interface (optional, separate file) | No |
+| 5.1 | 49 | Ligand PDB frequency | Yes |
+| 5.2 | 54 | P1/P2 role assignment, `interaction_type` | Yes |
+| 5.3 | 55 | UniProt name mapping | No (informational) |
+| 5.4 | (header mid-cell, at cell 62) | UPS pathway protein set (`ubi_uniprots`/`other_uniprots`) | Yes |
+| 5.5 | 72 | Bound-molecule interaction retrieval (`bm_interaction_profile`) + covalent-bond assessment | **Yes — see critical note below** |
+| 5.6 | 76 | Small molecule compound annotation (5 lookup tables) | No |
+| 5.7 | 83 | PDBePISA protein–protein interface (optional, separate file) — also stores per-entity interface residues for 5.8 | No |
+| 5.8 | 92 | Evolutionary conservation — protein–ligand and (optional) protein–protein layers (optional, separate file) | No |
 
-**Critical — Step 5.5 is a hard dependency of Step 6.1, unlike 5.6/5.7/5.8.** Steps 5.7 (conservation) and 5.8 (PISA) are genuinely optional, computationally expensive, and produce separate output files (`df_final_with_conservation.pkl`, `df_final_with_pisa.pkl`) that do **not** feed back into `df_final` or Step 6. Step 5.5 is different: it writes `bm_interaction_profile` directly onto `df_final`, and its cell also defines `covalent_bm_ids()` / `row_has_covalent_bond()`, which Step 6.1 calls directly (`df_final[df_final.apply(row_has_covalent_bond, axis=1)]`). **Running Step 6.1 in a fresh kernel without first executing Step 5.5 raises `NameError: row_has_covalent_bond is not defined`.**
+**Critical — Step 5.5 is a hard dependency of Step 6.1, unlike 5.6/5.7/5.8.** Steps 5.7 (PISA) and 5.8 (conservation) are genuinely optional, computationally expensive, and produce separate output files (`df_final_with_pisa.pkl`, `df_final_with_conservation.pkl`) that do **not** feed back into `df_final` or Step 6. Step 5.5 is different: it writes `bm_interaction_profile` directly onto `df_final`, and its cell also defines `covalent_bm_ids()` / `row_has_covalent_bond()`, which Step 6.1 calls directly (`df_final[df_final.apply(row_has_covalent_bond, axis=1)]`). **Running Step 6.1 in a fresh kernel without first executing Step 5.5 raises `NameError: row_has_covalent_bond is not defined`.**
 
 ---
 
@@ -136,10 +136,10 @@ A `boundMoleculeId` looks like `bm1`, `bm2`, `bm3` — short sequential identifi
 
 | Key pattern | Separator | Example | Used in |
 |-------------|-----------|---------|---------|
-| `"entity_id - boundMoleculeId"` | ` - ` (space-dash-space) | `"5 - bm1"` | `residueCounts`, `residues_involvement`, `avg_binding_conservation_per_entity`, `max_binding_conservation_per_entity`, `highly_conserved_binding_residues_per_entity`, `detailed_conservation_data` (all Step 5.7 columns) |
+| `"entity_id - boundMoleculeId"` | ` - ` (space-dash-space) | `"5 - bm1"` | `residueCounts`, `residues_involvement`, `avg_binding_conservation_per_entity`, `max_binding_conservation_per_entity`, `highly_conserved_binding_residues_per_entity`, `detailed_conservation_data` (all Step 5.8 protein–ligand conservation columns) |
 | `"protein_entity-boundMoleculeId"` | `-` (no spaces) | `"5-bm1"` | Keys in `anchored_proteins_P1` and `recruited_proteins_P2` dicts |
 
-**PISA no longer produces a composite-key column.** The old `"entity(chain) - boundMoleculeId"` format (used by retired per-residue ASA/BSA columns) does not exist anymore — PISA-lite (Step 5.8) reports one representative protein–protein interface per structure, stored as scalar fields inside the `pisa_data` dict (keyed by metric name: `ip_area`, `ip_n_hbonds`, etc.), not per-residue or per-bm. See §6.
+**PISA no longer produces a composite-key column.** The old `"entity(chain) - boundMoleculeId"` format (used by retired per-residue ASA/BSA columns) does not exist anymore — PISA-lite (Step 5.7) reports one representative protein–protein interface per structure, stored as scalar fields inside the `pisa_data` dict (keyed by metric name: `ip_area`, `ip_n_hbonds`, etc.), not per-residue or per-bm. The one per-residue structure PISA now does carry, `pisa_data["ip_residues_by_entity"]`, is keyed by **entity_id only** (not the composite key), since it lists the protein–protein interface residues of each entity in the single representative interface. See §6.
 
 `bm_interaction_profile` (Step 5.5) uses its own two-level dict nesting instead of a composite string key: `{bm_id: {"by_entity": {entity_id: {...}}, "by_entity_residues": {entity_id: [...]},  ...}}`.
 
@@ -218,22 +218,9 @@ A `boundMoleculeId` looks like `bm1`, `bm2`, `bm3` — short sequential identifi
 | `bm_interaction_profile` | dict | `{bm_id: profile}` per confirmed bridging bound molecule (Step 5.5). Each **profile**: `by_entity` (`{entity_id_str: {interaction_type: count}}`); `by_entity_residues` (`{entity_id_str: [{author_residue_number, chem_comp_id, chain_id, interaction_types}]}`, interaction types deduplicated per residue); `water_contact_count` (int, HOH-mediated contacts); `unmapped_chains` (list, author chain IDs not resolved to a validated protein entity). `interaction_type` values come from five raw API sub-categories (`atom_atom`, `atom_plane`, `plane_plane`, `group_group`, `group_plane`) flattened together — includes `"covalent"` when a covalent protein–ligand bond is present (see §11i). |
 | `compound_fragment_names` | list[str] or dict or None | Sorted fragment names for bridging compound (Step 5.6). `list[str]` for single-CCD rows, `{ccd_code: list[str]}` for multi-CCD. `None` if no data. |
 
-### Evolutionary conservation columns (Step 5.7 — optional, separate file `df_final_with_conservation.pkl`)
+### PISA protein–protein interface columns (Step 5.7 — optional, separate file `df_final_with_pisa.pkl`)
 
-`PDBConservationRetriever.enrich_dataframe_with_conservation()` produces six columns:
-
-| Column | Type | Notes |
-|--------|------|-------|
-| `conservation_data_available` | bool | True if conservation data was retrieved for at least one entity. |
-| `entities_with_conservation` | dict | `{entity_id: [bm_ids]}` — entities for which conservation was successfully fetched. |
-| `avg_binding_conservation_per_entity` | dict | `{"entity_id - bm_id": float \| None}` — mean conservation score across binding site residues. |
-| `max_binding_conservation_per_entity` | dict | `{"entity_id - bm_id": float \| None}` — max conservation score. |
-| `highly_conserved_binding_residues_per_entity` | dict | `{"entity_id - bm_id": int}` — count of binding site residues with conservation score ≥ 2. |
-| `detailed_conservation_data` | dict | `{"entity_id - bm_id": {...full per-residue detail...}}`. |
-
-### PISA protein–protein interface columns (Step 5.8 — optional, separate file `df_final_with_pisa.pkl`)
-
-`fetch_pisa_interfaces()` + `classify_mechanism()` produce **five** columns. There is no per-residue ASA/BSA data — PISA-lite does not expose it; see §11k. Four scalars are kept flat for fast filtering; everything numeric lives in one dict:
+`fetch_pisa_interfaces()` + `classify_mechanism()` produce **five** columns. No full per-residue ASA/BSA tables are surfaced — PISA-lite does not expose ASA/BSA/solvation values per residue; see §11k. However, the **interface residue positions** are extracted (from the PISA-lite `molecules` array, residues with buried surface area > 0) and stored inside `pisa_data` as `ip_residues_by_entity` for the conservation step (5.8) to consume. Four scalars are kept flat for fast filtering; everything numeric lives in one dict:
 
 | Column | Type | Notes |
 |--------|------|-------|
@@ -241,9 +228,33 @@ A `boundMoleculeId` looks like `bm1`, `bm2`, `bm3` — short sequential identifi
 | `pisa_has_pp_contact` | bool | `True` ⇒ direct P1↔P2 interface exists (glue-like); `False` ⇒ PROTAC-like. Primary structural discriminator. |
 | `pisa_interface_significant` | bool | Added by `classify_mechanism`. `True` when interface area ≥ 200 Å² **and** p-value ≤ 0.5 (both tunable parameters). |
 | `pisa_mechanism_call` | str | `"direct contact (glue-like)"`, `"weak/ambiguous contact"`, `"no contact (PROTAC-like)"`, or `"no PISA data"`. |
-| `pisa_data` | dict | `ip_area` (Å²), `ip_delta_g` (kcal/mol), `ip_solv_energy` (kcal/mol), `ip_p_value`, `ip_n_residues`, `ip_n_hbonds`, `ip_n_salt_bridges`, `ip_n_covalent`, `ip_n_disulfide`, `ip_n_vdw`, `ip_chains` (e.g. `"B / C"`), `ip_area_total`, `n_ip_interfaces`, `assembly_n_interfaces`, `assembly_bsa_total`, `assembly_diss_energy`. Access as `row["pisa_data"]["ip_area"]` — there is no flat `pisa_ip_area` column on `df_final_with_pisa` itself; `binding_site_analysis.ipynb` expands the dict into flat columns at load time as a notebook-local convenience (see §15). |
+| `pisa_data` | dict | `ip_area` (Å²), `ip_delta_g` (kcal/mol), `ip_solv_energy` (kcal/mol), `ip_p_value`, `ip_n_residues`, `ip_n_hbonds`, `ip_n_salt_bridges`, `ip_n_covalent`, `ip_n_disulfide`, `ip_n_vdw`, `ip_chains` (e.g. `"B / C"`), `ip_area_total`, `n_ip_interfaces`, `ip_residues_by_entity` (`{entity_id: [label_seq_id]}` — protein–protein interface residues per entity, consumed by Step 5.8), `assembly_n_interfaces`, `assembly_bsa_total`, `assembly_diss_energy`. Access as `row["pisa_data"]["ip_area"]` — there is no flat `pisa_ip_area` column on `df_final_with_pisa` itself; `binding_site_analysis.ipynb` expands the dict into flat columns at load time as a notebook-local convenience (see §15). |
 
 `pisa_ip_n_covalent` / `pisa_ip_n_disulfide` count **protein–protein** crosslink bonds at the P1–P2 interface — they are unrelated to the protein–ligand covalent bond that defines a molecular hook (§11i). Do not use them as a hook indicator.
+
+### Evolutionary conservation columns (Step 5.8 — optional, separate file `df_final_with_conservation.pkl`)
+
+`PDBConservationRetriever.enrich_dataframe_with_conservation()` produces **up to ten** columns — six for the protein–ligand binding site (always produced) and four for the protein–protein interface (always present, but populated only when the PISA step 5.7 output is supplied via the `pisa_residues` argument; otherwise empty dicts). The protein–protein layer reuses the same per-(pdb, entity) conservation score map already fetched for the protein–ligand site, so it adds **no** extra API calls.
+
+Protein–ligand binding-site columns:
+
+| Column | Type | Notes |
+|--------|------|-------|
+| `conservation_data_available` | bool | True if conservation data was retrieved for at least one entity. |
+| `entities_with_conservation` | dict | `{entity_id: [bm_ids]}` — entities for which conservation was successfully fetched. |
+| `avg_binding_conservation_per_entity` | dict | `{"entity_id - bm_id": float \| None}` — mean conservation score across protein–ligand binding site residues. |
+| `max_binding_conservation_per_entity` | dict | `{"entity_id - bm_id": float \| None}` — max conservation score. |
+| `highly_conserved_binding_residues_per_entity` | dict | `{"entity_id - bm_id": int}` — count of protein–ligand binding site residues with conservation score ≥ 2. |
+| `detailed_conservation_data` | dict | `{"entity_id - bm_id": {...full per-residue detail...}}`. |
+
+Protein–protein interface columns (keyed by **entity_id only** — PISA reports one representative interface per structure):
+
+| Column | Type | Notes |
+|--------|------|-------|
+| `avg_pp_conservation_per_entity` | dict | `{entity_id: float \| None}` — mean conservation score across the protein–protein interface residues of each entity. |
+| `max_pp_conservation_per_entity` | dict | `{entity_id: float \| None}` — max conservation score across protein–protein interface residues. |
+| `highly_conserved_pp_residues_per_entity` | dict | `{entity_id: int}` — count of protein–protein interface residues with conservation score ≥ 2. |
+| `detailed_pp_conservation_data` | dict | `{entity_id: {...full per-residue detail...}}` for the protein–protein interface. |
 
 ---
 
@@ -309,19 +320,19 @@ Four endpoints queried in parallel (4×N tasks for N unique CCD codes):
 - **Query:** `reviewed:true AND (keyword:"Ubl conjugation pathway" OR protein_name:"E3 ..." OR ...)`
 - **Returns:** `ubi_uniprot_dict = {accession: recommended_full_name}` (~6,000 entries for all organisms; ~868 for human-only)
 
-### 7h. PDBe conservation API — Step 5.7 (optional)
-- **URL:** `https://www.ebi.ac.uk/pdbe/api/v2/pdb/sequence_conservation/{pdb_id}/{entity_id}`
-- **Wrapped in:** `PDBConservationRetriever` class (`scripts/pdbe_conservation_data_retrieval.py`)
-- **Init params:** `max_workers=10, delay=0.06` (notebook call site uses these exact values)
-- **Input columns used:** `pdb_id`, `valid_entity_sequences`, `residues_involvement`
-- **Internal:** uses a `Semaphore(max_workers)` + a global rate-lock to enforce `delay` between *starts* of requests across all worker threads, on top of `ThreadPoolExecutor(max_workers)`; pre-fetches unique `(pdb_id, entity_id)` pairs before per-row processing to avoid duplicate calls for entities shared across rows.
-
-### 7i. PDBe PISA API (PISA-lite) — Step 5.8 (optional)
+### 7h. PDBe PISA API (PISA-lite) — Step 5.7 (optional)
 - **URL:** `https://www.ebi.ac.uk/pdbe/api/v2/pisa/interfaces/{pdb_id}/{assembly_id}` (default `assembly_id="1"`). **Note the `/v2/` and plural `interfaces`** — this is the current, only-supported PISA-lite endpoint. The legacy unversioned `/api/pisa/interfaces/...` endpoint returns byte-identical data and is deliberately not called (no dual-fetch).
 - **Wrapped in:** `fetch_pisa_interfaces()` + `classify_mechanism()` (`scripts/pdbe_pisa_data_retrieval.py`)
 - **Input columns used:** `pdb_id`, `protein_entity_to_chains_valid_int_only`; optionally `anchored_proteins_P1`/`recruited_proteins_P2` or `ubi_uniprots`/`other_uniprots` (via the role resolver — see §11l)
 - **Default role resolver:** `roles_from_ubi_with_p1p2_fallback` — uses `ubi_uniprots`/`other_uniprots` when populated (handles multi-subunit E3s correctly), falls back to the residue-count P1/P2 heuristic otherwise. Two alternative resolvers (`roles_from_p1_p2`, `roles_from_ubi_split`) are available but not the default.
-- **Output:** see §6 PISA table. No per-residue data; no chunked/cached execution (see §9).
+- **Output:** see §6 PISA table. No per-residue ASA/BSA tables, but the interface residue positions per entity are extracted into `pisa_data["ip_residues_by_entity"]` (from the `molecules` array, residues with buried surface area > 0); no chunked/cached execution (see §9).
+
+### 7i. PDBe conservation API — Step 5.8 (optional)
+- **URL:** `https://www.ebi.ac.uk/pdbe/api/v2/pdb/sequence_conservation/{pdb_id}/{entity_id}`
+- **Wrapped in:** `PDBConservationRetriever` class (`scripts/pdbe_conservation_data_retrieval.py`)
+- **Init params:** `max_workers=10, delay=0.06` (notebook call site uses these exact values)
+- **Input columns used:** `pdb_id`, `valid_entity_sequences`, `residues_involvement`; plus an **optional** `pisa_residues` argument (`{pdb_id: {entity_id: [label_seq_id]}}`, built from the Step 5.7 PISA `ip_residues_by_entity`) that enables the protein–protein conservation layer. The protein–protein layer reuses the same fetched score map — no extra API calls.
+- **Internal:** uses a `Semaphore(max_workers)` + a global rate-lock to enforce `delay` between *starts* of requests across all worker threads, on top of `ThreadPoolExecutor(max_workers)`; pre-fetches unique `(pdb_id, entity_id)` pairs before per-row processing to avoid duplicate calls for entities shared across rows.
 
 ---
 
@@ -331,7 +342,7 @@ These objects are created once and reused; new code must not re-create them blin
 
 | Object | Created in | Type | Purpose |
 |--------|-----------|------|---------|
-| `session` | Step 4 (cell 38) | `requests.Session` | Shared across all binding-site API calls with retry adapter mounted. **Also reused directly (not re-created) by Step 5.5's `fetch_bm_interaction_profile`.** A *separate* session is created inside the PISA script via `make_session()` when Step 5.8 is run — it does not reuse the Step 4 `session` object by default, though one can be passed in explicitly. |
+| `session` | Step 4 (cell 38) | `requests.Session` | Shared across all binding-site API calls with retry adapter mounted. **Also reused directly (not re-created) by Step 5.5's `fetch_bm_interaction_profile`.** A *separate* session is created inside the PISA script via `make_session()` when Step 5.7 is run — it does not reuse the Step 4 `session` object by default, though one can be passed in explicitly. |
 | `ligand_frequency_cache` | Step 5.1 (cell 54) | dict | `{ccd_code: int}`. Survives kernel restarts implicitly only if notebook is not re-run from scratch. |
 | `ubi_uniprot_accessions` | Step 5.4 (cell ~74) | set | All UPS UniProt accessions. Used in Step 5.4 annotations and Step 6 pathway filtering (`filter_by_uniprot_set`). |
 | `ubi_uniprot_dict` | Step 5.4 (cell ~69) | dict | `{accession: protein_full_name}`. Saved to `../outputs/ubi_uniprot_dict.json`. |
@@ -346,8 +357,8 @@ These objects are created once and reused; new code must not re-create them blin
 - **Step 4** (binding site validation): `ThreadPoolExecutor(max_workers=5)` (explicit call-site override of the function's `max_workers=10` default), result ordering preserved via `results = [None] * len(df)` + `results[idx] = ...`
 - **Step 5.5** (bound molecule interactions): `ThreadPoolExecutor(max_workers=10)`, one task per row (`parallel_bm_interaction_fetch`); reuses the global Step 4 `session`; failures silently return `{}`
 - **Step 5.6** (compound annotation): `ThreadPoolExecutor(max_workers=20)` for 4×N tasks; failures silently become `None`
-- **Step 5.7** (conservation): internal threading inside `PDBConservationRetriever` (`max_workers=10`); `delay=0.06` s enforced via a semaphore + rate-lock across all worker threads, not a per-thread sleep
-- **Step 5.8** (PISA): single-pass `ThreadPoolExecutor(max_workers=5)` inside `fetch_pisa_interfaces`. **No chunking and no persistent cache** (this differs from an earlier pipeline version that used `chunksize=100` + cache eviction). Each worker fetches one structure, parses it to a compact summary immediately, and discards the raw JSON — peak memory is bounded by `max_workers` concurrent raw responses, not by dataset size. An optional `max_response_mb` parameter (default 250 MB) skips pathologically large single responses.
+- **Step 5.7** (PISA): single-pass `ThreadPoolExecutor(max_workers=5)` inside `fetch_pisa_interfaces`. **No chunking and no persistent cache** (this differs from an earlier pipeline version that used `chunksize=100` + cache eviction). Each worker fetches one structure, parses it to a compact summary immediately, and discards the raw JSON — peak memory is bounded by `max_workers` concurrent raw responses, not by dataset size. An optional `max_response_mb` parameter (default 250 MB) skips pathologically large single responses.
+- **Step 5.8** (conservation): internal threading inside `PDBConservationRetriever` (`max_workers=10`); `delay=0.06` s enforced via a semaphore + rate-lock across all worker threads, not a per-thread sleep
 
 The global `session` (Step 4) uses `HTTPAdapter` with `Retry(total=7, backoff_factor=1, respect_retry_after_header=True)`. When extending code that makes PDBe calls outside the PISA script, reuse this session rather than calling `requests.get` directly. The PISA script's own `make_session()` uses `Retry(total=5, backoff_factor=0.5)` by default at its own call site in the notebook — a different, independently configured session.
 
@@ -369,8 +380,8 @@ The global `session` (Step 4) uses `HTTPAdapter` with `Retry(total=7, backoff_fa
 | Strong single-residue rescue: π-type interaction types | `{"aromatic","FT","ET","OT","CARBONPI","DONORPI","AMIDERING"}` | `PI_ITYPES` | Step 6.1, `row_has_strong_single_residue_interaction` |
 | Strong single-residue rescue: H-bond interaction types | `{"hbond","weak_hbond"}` | `HBOND_ITYPES` | Step 6.1, same function |
 | Strong single-residue rescue: min H-bond count | 2 | `MIN_STRONG_HBONDS` | Step 6.1, same function |
-| PISA significance: min interface area | 200 Å² | `min_area` param of `classify_mechanism` | Step 5.8 |
-| PISA significance: max p-value | 0.5 | `max_p_value` param of `classify_mechanism` | Step 5.8 |
+| PISA significance: min interface area | 200 Å² | `min_area` param of `classify_mechanism` | Step 5.7 |
+| PISA significance: max p-value | 0.5 | `max_p_value` param of `classify_mechanism` | Step 5.7 |
 
 ---
 
@@ -419,8 +430,10 @@ Verified examples: `8bu9` (`bm5`) and `8bum` (`bm8`), both ARG928/chain A, catio
 
 1-residue entries that are neither covalent, higher-order, nor strongly interacting (`df_1res_excluded`) are left out of all three modality sets as low-confidence tangential contacts.
 
-### 11k. PISA-lite has no per-residue data
-PDBe migrated PISA to "PISA-lite" (`/api/v2/pisa/interfaces/`). The legacy `/api/pisa/interfaces/` endpoint still resolves but now returns byte-identical PISA-lite data — there is no separate legacy schema anymore, and no per-residue ASA/BSA/solvation-energy data is available from either URL. Code or documentation referencing `asa_per_residue`, `bsa_per_residue`, `bsa_sum`, `solv_energy_sum`, or `n_matched_residues_total` describes a retired schema; these columns are not produced by the current pipeline. See §6 PISA table for the current (compact, dict-based) schema.
+### 11k. PISA-lite exposes no per-residue ASA/BSA tables (but interface residue positions are extracted)
+PDBe migrated PISA to "PISA-lite" (`/api/v2/pisa/interfaces/`). The legacy `/api/pisa/interfaces/` endpoint still resolves but now returns byte-identical PISA-lite data — there is no separate legacy schema anymore, and no per-residue **ASA/BSA/solvation-energy** values are surfaced as columns. Code or documentation referencing `asa_per_residue`, `bsa_per_residue`, `bsa_sum`, `solv_energy_sum`, or `n_matched_residues_total` describes a retired schema; these columns are not produced by the current pipeline. See §6 PISA table for the current (compact, dict-based) schema.
+
+**What *is* available per residue:** the PISA-lite response does include a per-interface `molecules` array carrying, for each chain, the interface residue list (`residue_label_seq_ids` / `residue_seq_ids`) with per-residue `buried_surface_areas`. Step 5.7 uses this to record only the interface **residue positions** of each protein entity (those with buried surface area > 0) as `pisa_data["ip_residues_by_entity"]` (`{entity_id: [label_seq_id]}`). This is a list of positions, not the full ASA/BSA numeric tables — it exists specifically so Step 5.8 can score protein–protein interface conservation against the same residue numbering used by `residues_involvement` and the conservation API `index`. The numbering aligns because all three use 1-based entity-sequence positions (`label_seq_id`).
 
 ### 11l. PISA role resolver and why the default changed
 The straightforward residue-count P1/P2 heuristic (`roles_from_p1_p2`) agrees with the biologically curated UPS membership (`ubi_uniprots`/`other_uniprots`) in only ~60% of entries — for multi-subunit E3s (e.g. CRBN + DDB1), whichever subunit happens to make more ligand contacts gets mislabelled P1, causing PISA to evaluate the wrong protein pair as the induced-proximity interface. The current default, `roles_from_ubi_with_p1p2_fallback`, uses `ubi_uniprots`/`other_uniprots` first (correctly grouping all UPS-system entities as anchor-side, regardless of contact count) and only falls back to the residue-count heuristic for entries with no UPS annotation at all.
@@ -453,8 +466,8 @@ All paths relative to repo root. Files in `outputs/`:
 | `compound_similar_compounds.csv` / `.pkl` | Stereoisomers / scaffold / similarity | Step 5.6 |
 | `ubi_uniprot_dict.json` | Accession → protein name for UPS | Step 5.4 |
 | `ubi_uniprot_accessions.pkl` | Set of UPS accessions | Step 5.4 |
-| `df_final_with_conservation.csv` / `.pkl` | df_final + 6 conservation columns | Step 5.7 |
-| `df_final_with_pisa.csv` / `.pkl` | df_final + 5 PISA columns | Step 5.8 |
+| `df_final_with_pisa.csv` / `.pkl` | df_final + 5 PISA columns | Step 5.7 |
+| `df_final_with_conservation.csv` / `.pkl` | df_final + up to 10 conservation columns (6 protein–ligand + 4 protein–protein) | Step 5.8 |
 | `accessible_ubi_sites.csv` | Per-target accessible ubi sites | `ubiquitination_analysis.ipynb` |
 
 `df_covalent` (§11i) is an **in-memory-only intermediate** — it is never written to disk; if you need it, recompute via `df_final[df_final.apply(row_has_covalent_bond, axis=1)]` after Step 5.5 has run.
@@ -536,7 +549,7 @@ row_has_covalent_bond(row)        # bool
 |----------|-----------------------|------------------------------|
 | `dataset_analysis.ipynb` | `df_final_all.pkl`, `df_min2rescontact.pkl`, `ubi_uniprot_accessions.pkl`, `df_mglue.pkl`, and the three `*_ubipathway.pkl` files. **Does not currently load `df_bivalent.pkl` or `df_mhook.pkl`** — those two `read_pickle` lines are commented out in the load cell (harmless; nothing downstream references the uncommented broad-set variables, but if re-enabled the path must be `df_bivalent.pkl`, not `df_protac.pkl`, for the broad set). | All Step 1–5 columns. P1/P2/`interaction_type` from Step 5.2. |
 | `small_molecule_compound_analysis.ipynb` | `df_final_all.pkl`, the three `*_ubipathway.pkl` files, all five `compound_*.pkl` lookup tables | `valid_ligand_entity_to_id`, `compound_fragment_names`; compound tables indexed by `ccd_code` or `fragment_name` |
-| `binding_site_analysis.ipynb` | The three `*_ubipathway.pkl` files (concatenated with a `modality` label into `df_ubi_labelled`); separately fetches or loads `df_final_with_pisa.pkl` for PISA columns (Section 5) and expands `pisa_data` into flat `pisa_ip_*` columns at load time — this flat-column convenience is local to this notebook, not a property of the saved file itself; optionally loads `df_final_with_conservation.pkl` for Section 7 | `residues_involvement`, `valid_entity_sequences`, `anchored_proteins_P1`, `recruited_proteins_P2`, `bm_interaction_profile`, `ubi_uniprots`/`other_uniprots` (Section 6 UPS/other grouping), `pisa_has_pp_contact`/`pisa_data` (Section 5, after the PISA merge), `avg_binding_conservation_per_entity` (Section 7, after the conservation merge). **Does not use `bsa_sum`** — that column is retired; all interface-size references use `pisa_data["ip_area"]` / the locally expanded `pisa_ip_area`. |
+| `binding_site_analysis.ipynb` | The three `*_ubipathway.pkl` files (concatenated with a `modality` label into `df_ubi_labelled`); separately fetches or loads `df_final_with_pisa.pkl` for PISA columns (Section 5) and expands `pisa_data` into flat `pisa_ip_*` columns at load time — this flat-column convenience is local to this notebook, not a property of the saved file itself; optionally loads `df_final_with_conservation.pkl` for Section 7 | `residues_involvement`, `valid_entity_sequences`, `anchored_proteins_P1`, `recruited_proteins_P2`, `bm_interaction_profile`, `ubi_uniprots`/`other_uniprots` (Section 6 UPS/other grouping), `pisa_has_pp_contact`/`pisa_data` (Section 5, after the PISA merge), `avg_binding_conservation_per_entity` (Section 7, after the conservation merge); `avg_pp_conservation_per_entity`/`highly_conserved_pp_residues_per_entity` (Section 7.1 protein–protein interface conservation, joined on `pdb_id`+`entity_id`). **Does not use `bsa_sum`** — that column is retired; all interface-size references use `pisa_data["ip_area"]` / the locally expanded `pisa_ip_area`. |
 | `ubiquitination_analysis.ipynb` | `df_mglue_ubipathway.pkl`, `df_protac_ubipathway.pkl`, `df_mhook_ubipathway.pkl` | `ubi_uniprots`, `other_uniprots`, `protein_entity_to_uniprot_primary_valid_int_only`, `valid_entity_sequences` |
 | `keyword_search_comparison.ipynb` | `df_final_all.pkl` plus all six modality files (`df_mglue`, `df_mglue_ubipathway`, `df_bivalent`, `df_protac_ubipathway`, `df_mhook`, `df_mhook_ubipathway`), loaded defensively via a `load_pickle_if_exists()` helper that prints and skips any missing file rather than raising | `pdb_id` only at the comparison-logic level; treats the broad/`_ubipathway` split as two independent comparison targets (see its own §1, which mirrors the main notebook's Output File Reference framing of `df_bivalent` verbatim) |
 | `custom_subsetting_examples.ipynb` | `df_final_all.pkl` | Any column; recipes are illustrative |
@@ -573,4 +586,4 @@ row_has_covalent_bond(row)        # bool
 
 14. **`pisa_ip_n_covalent` is not a molecular-hook indicator.** It counts protein–protein crosslink bonds at the PISA-detected P1–P2 interface, which is conceptually unrelated to the protein–ligand covalent bond that defines a hook. Use `row_has_covalent_bond()` (from `bm_interaction_profile`, §11i) for hook detection, not any PISA column.
 
-15. **PISA columns require a separate load + merge.** `df_mglue`/`df_protac`/`df_mhook` loaded from the `*_ubipathway.pkl` files do not carry `pisa_data` or any other PISA column — those live only in `df_final_with_pisa.pkl` (Step 5.8, a separate file). Load it and `merge` on `pdb_id` before accessing PISA fields, as the Application Guide §C and `binding_site_analysis.ipynb` both do.
+15. **PISA columns require a separate load + merge.** `df_mglue`/`df_protac`/`df_mhook` loaded from the `*_ubipathway.pkl` files do not carry `pisa_data` or any other PISA column — those live only in `df_final_with_pisa.pkl` (Step 5.7, a separate file). Load it and `merge` on `pdb_id` before accessing PISA fields, as the Application Guide §C and `binding_site_analysis.ipynb` both do.

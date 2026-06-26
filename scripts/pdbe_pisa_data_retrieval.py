@@ -75,6 +75,15 @@ VERIFIED v2 /interfaces/ RESPONSE SCHEMA  (8vl9/1, May 2026)
 The two chains of an interface are read from atom_site_1/2_orig_label_asym_ids
 inside the most-populated bond sub-dict (other_bonds is preferred — van der
 Waals contacts are always the most numerous at a real interface).
+
+Each interface also carries a `molecules` array (one entry per chain) listing,
+per residue, the `residue_label_seq_ids` and per-residue `buried_surface_areas`.
+The protein–protein interface residues (those with BSA > 0) are extracted from
+here per entity and stored in `pisa_data["ip_residues_by_entity"]`, so the
+conservation step (5.8) can score the P-P interface using the same per-(pdb,
+entity) conservation map it already fetches for the protein–ligand site — with
+no additional API calls.  (NOTE: only residue *positions* are kept; full
+per-residue ASA/BSA tables are intentionally not surfaced as columns.)
 """
 
 from __future__ import annotations
@@ -414,6 +423,90 @@ def _interface_metrics(iface: dict) -> dict[str, Any]:
     }
 
 
+# ───────────────────────────────────────────────────────────────────────────
+# Interface RESIDUE extraction (for the protein–protein conservation layer)
+# ───────────────────────────────────────────────────────────────────────────
+# The protein–protein binding-site residues are needed by Step 5.8
+# (conservation) so the same per-(pdb, entity) conservation score map can be
+# scored at the P-P interface as well as the protein–ligand binding site,
+# WITHOUT issuing any extra API calls.
+#
+# Residue positions are read as `label_seq_id` (1-based position along the
+# entity sequence).  This is the SAME numbering used by `residues_involvement`
+# (built from the binding_sites API `startIndex`/`endIndex` into the entity
+# sequence) and by the PDBe conservation API `index` field, so the protein–
+# ligand and protein–protein residue sets line up against one conservation map.
+#
+# Two sources are available in the PISA-lite /interfaces/ response:
+#   * molecules[] — per chain, the full residue list with per-residue
+#     buried_surface_areas; interface residues are those with BSA > 0.  This is
+#     the complete, canonical interface-residue set and is preferred.
+#   * the bond sub-dicts — per-contact residues (atom_site_*_label_seq_ids);
+#     a subset (only residues making an explicit bond), used as a fallback when
+#     molecules[] is absent (very old entries).
+
+def _seq_ids_from_molecules(iface: dict) -> dict[str, set[int]]:
+    """Return {normalised_chain: {label_seq_id, ...}} of buried interface residues.
+
+    Reads the per-interface ``molecules`` array, keeping only Protein chains and
+    only residues whose ``buried_surface_area > 0`` (the genuine interface
+    residues — the array also lists merely-surface residues with BSA == 0).
+    Returns ``{}`` when the molecules array is absent so the caller can fall
+    back to bond-derived residues.
+    """
+    out: dict[str, set[int]] = {}
+    for mol in iface.get("molecules") or []:
+        if not isinstance(mol, dict):
+            continue
+        if str(mol.get("molecule_class", "")).lower() != "protein":
+            continue
+        chain = _norm_chain(mol.get("chain_id"))
+        if not chain:
+            continue
+        seq_ids = mol.get("residue_label_seq_ids") or []
+        bsas    = mol.get("buried_surface_areas") or []
+        bucket  = out.setdefault(chain, set())
+        for sid, bsa in zip(seq_ids, bsas):
+            if sid is None:
+                continue
+            try:
+                if float(bsa) > 0.0:
+                    bucket.add(int(sid))
+            except (TypeError, ValueError):
+                continue
+    # drop chains that ended up with no buried residue
+    return {c: s for c, s in out.items() if s}
+
+
+def _seq_ids_from_bonds(iface: dict) -> dict[str, set[int]]:
+    """Fallback: collect contacting residues (label_seq_id) per chain from the
+    bond sub-dicts. Used only when ``molecules`` is unavailable."""
+    out: dict[str, set[int]] = {}
+    for key in _BOND_KEYS:
+        bd = iface.get(key) or {}
+        for side in ("1", "2"):
+            chains = bd.get(f"atom_site_{side}_orig_label_asym_ids") or []
+            seqs   = bd.get(f"atom_site_{side}_label_seq_ids") or []
+            for c, s in zip(chains, seqs):
+                cc = _norm_chain(c)
+                if not cc or s is None:
+                    continue
+                try:
+                    out.setdefault(cc, set()).add(int(s))
+                except (TypeError, ValueError):
+                    continue
+    return {c: s for c, s in out.items() if s}
+
+
+def _interface_residues_by_chain(iface: dict) -> dict[str, set[int]]:
+    """{normalised_chain: {label_seq_id, ...}} of interface residues for one
+    interface, preferring the complete molecules[] set over bond-derived."""
+    res = _seq_ids_from_molecules(iface)
+    if not res:
+        res = _seq_ids_from_bonds(iface)
+    return res
+
+
 def _summarise_structure(
     raw: dict,
     entity_to_chains: dict[str, list[str]],
@@ -424,6 +517,12 @@ def _summarise_structure(
     When several induced-proximity interfaces exist (rare), the LARGEST by area
     is reported as the representative contact, and counts/areas are also summed
     across all of them (the *_total / n_ip_interfaces fields).
+
+    The protein–protein interface residues of every induced-proximity interface
+    are also collected per protein entity (union across interfaces) and stored
+    in ``pisa_data["ip_residues_by_entity"]`` as ``{entity_id: [label_seq_id]}``
+    so Step 5.8 (conservation) can score them with the same score map it already
+    fetches for the protein–ligand binding site (no extra API calls).
     """
     pdb_key = next(iter(raw))
     assembly = raw[pdb_key].get("assembly", {})
@@ -432,6 +531,7 @@ def _summarise_structure(
     chain_to_entity, chain_to_role = _build_chain_maps(entity_to_chains, entity_to_role)
 
     induced: list[dict[str, Any]] = []
+    residues_by_entity: dict[str, set[int]] = {}
     for iface in interfaces:
         if not isinstance(iface, dict):
             continue
@@ -442,6 +542,16 @@ def _summarise_structure(
             m = _interface_metrics(iface)
             m["chains"] = "|".join(sorted(side1)) + " / " + "|".join(sorted(side2))
             induced.append(m)
+            # Accumulate the P-P interface residues of this interface per entity
+            # (union across all induced-proximity interfaces in the structure).
+            for chain, sids in _interface_residues_by_chain(iface).items():
+                ent = chain_to_entity.get(chain)
+                if ent is not None and sids:
+                    residues_by_entity.setdefault(ent, set()).update(sids)
+
+    ip_residues_by_entity = {
+        ent: sorted(sids) for ent, sids in residues_by_entity.items()
+    }
 
     # Assembly-level context (free in the same response).
     def _af(key: str) -> float | None:
@@ -466,7 +576,7 @@ def _summarise_structure(
                 "ip_p_value": None, "ip_n_residues": 0, "ip_n_hbonds": 0,
                 "ip_n_salt_bridges": 0, "ip_n_covalent": 0, "ip_n_disulfide": 0,
                 "ip_n_vdw": 0, "ip_chains": None, "ip_area_total": 0.0,
-                "n_ip_interfaces": 0,
+                "n_ip_interfaces": 0, "ip_residues_by_entity": {},
                 "assembly_n_interfaces": out.get("pisa_assembly_n_interfaces"),
                 "assembly_bsa_total":    out.get("pisa_assembly_bsa_total"),
                 "assembly_diss_energy":  out.get("pisa_assembly_diss_energy"),
@@ -493,6 +603,7 @@ def _summarise_structure(
             "ip_chains":        rep["chains"],
             "ip_area_total":    area_total,
             "n_ip_interfaces":  len(induced),
+            "ip_residues_by_entity": ip_residues_by_entity,
             "assembly_n_interfaces": out.get("pisa_assembly_n_interfaces"),
             "assembly_bsa_total":    out.get("pisa_assembly_bsa_total"),
             "assembly_diss_energy":  out.get("pisa_assembly_diss_energy"),
@@ -559,7 +670,8 @@ def _empty_summary(status: str) -> dict[str, Any]:
             "ip_p_value": None, "ip_n_residues": 0, "ip_n_hbonds": 0,
             "ip_n_salt_bridges": 0, "ip_n_covalent": 0, "ip_n_disulfide": 0,
             "ip_n_vdw": 0, "ip_chains": None, "ip_area_total": 0.0,
-            "n_ip_interfaces": 0, "assembly_n_interfaces": None,
+            "n_ip_interfaces": 0, "ip_residues_by_entity": {},
+            "assembly_n_interfaces": None,
             "assembly_bsa_total": None, "assembly_diss_energy": None,
         },
     }
@@ -647,6 +759,13 @@ def fetch_pisa_interfaces(
         pisa_ip_chains           str    — e.g. "B / C"
         pisa_ip_area_total       float  — summed area over all UPS–target interfaces
         pisa_n_ip_interfaces     int    — usually 1
+
+    The single dict column `pisa_data` additionally carries
+        ip_residues_by_entity    dict   — {entity_id: [label_seq_id, ...]} of the
+                                          protein–protein interface residues (BSA > 0)
+                                          on each protein entity, unioned over all
+                                          induced-proximity interfaces. Consumed by
+                                          Step 5.8 for the P-P conservation layer.
 
     Assembly context
         pisa_assembly_n_interfaces  int
