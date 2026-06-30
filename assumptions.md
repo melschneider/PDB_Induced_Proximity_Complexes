@@ -554,6 +554,13 @@ row_has_covalent_bond(row)        # bool
 | `keyword_search_comparison.ipynb` | `df_final_all.pkl` plus all six modality files (`df_mglue`, `df_mglue_ubipathway`, `df_bivalent`, `df_protac_ubipathway`, `df_mhook`, `df_mhook_ubipathway`), loaded defensively via a `load_pickle_if_exists()` helper that prints and skips any missing file rather than raising | `pdb_id` only at the comparison-logic level; treats the broad/`_ubipathway` split as two independent comparison targets (see its own §1, which mirrors the main notebook's Output File Reference framing of `df_bivalent` verbatim) |
 | `custom_subsetting_examples.ipynb` | `df_final_all.pkl` | Any column; recipes are illustrative |
 
+### 15a. Notebook presentation conventions
+
+The analysis notebooks are written to read as *narrative + charts*, with the implementation kept out of the way:
+
+- **Long code cells are collapsed by default.** Every code cell longer than 20 lines has its input hidden via cell metadata `metadata.jupyter.source_hidden = true` (JupyterLab's standard input-hiding flag; `metadata.collapsed = true` is also set for nbclassic compatibility). The cell still executes normally — only the source is folded away — and the reader expands it on demand. Short cells (≤ 20 lines) are left visible. When adding a new code cell that exceeds 20 lines, set the same metadata so the notebook stays consistent.
+- **Because most code is hidden, every output must be self-documenting.** Each output-producing cell carries its explanation somewhere visible without expanding the code: a descriptive figure `title` (preferred for plots), and/or a short markdown caption immediately before a text/table output. Do not rely on an in-code comment to explain an output — comments are hidden along with the source. A fully code-free reading copy can be exported with `jupyter nbconvert --to html --no-input <notebook>.ipynb`.
+
 ---
 
 ## 16. Common Gotchas for New Code
