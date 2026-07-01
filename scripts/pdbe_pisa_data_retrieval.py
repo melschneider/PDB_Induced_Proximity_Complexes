@@ -31,7 +31,7 @@ target protein (P2) make DIRECT contact?
 
     Molecular glue  →  YES   (P1 and P2 touch; PISA reports a P1-P2 interface)
     PROTAC          →  NO    (held apart by the linker; no P1-P2 interface)
-    Molecular hook  →  YES   (glue-like geometry + a covalent bond)
+    Molecular hook  →  YES   (direct-contact geometry + a covalent bond)
 
 For each structure we therefore:
   1. Fetch all PISA interfaces in the assembly (one request).
@@ -116,7 +116,7 @@ ROLE_RECRUITED = "recruited"   # P2: recruited protein (fewer ligand contacts)
 
 # Fetch-status values written to the `pisa_status` column.
 STATUS_OK           = "ok"            # interface(s) found and classified
-STATUS_NO_INTERFACE = "no_interface"  # fetched fine, but no P1-P2 interface (PROTAC-like)
+STATUS_NO_INTERFACE = "no_interface"  # fetched fine, but no P1-P2 interface
 STATUS_NOT_FOUND    = "not_found"     # 404 — PISA has no data for this assembly
 STATUS_ERROR        = "error"         # network / parse error
 STATUS_PENDING      = "pending"       # not yet processed
@@ -742,7 +742,7 @@ def fetch_pisa_interfaces(
     Columns added
     -------------
     Discriminator
-        pisa_has_pp_contact      bool   — True ⇒ glue-like; False ⇒ PROTAC-like
+        pisa_has_pp_contact      bool   — True ⇒ direct P1-P2 contact; False ⇒ no contact
         pisa_status              str    — ok / no_interface / not_found / error
 
     Induced-proximity interface (representative = largest UPS–target interface)
@@ -831,7 +831,7 @@ def _log_summary(df: pd.DataFrame) -> None:
     status_counts = df["pisa_fetch_status"].value_counts().to_dict()
     n_contact = int(df["pisa_has_pp_contact"].sum())
     logger.info(
-        "PISA done — %d structures; %d with direct P1-P2 contact (glue-like); "
+        "PISA done — %d structures; %d with direct P1-P2 contact; "
         "status: %s",
         len(df), n_contact, status_counts,
     )
@@ -852,9 +852,9 @@ def classify_mechanism(
 
     The call is a coarse, transparent reading of the structural evidence:
 
-        "direct contact (glue-like)"   has a significant P1-P2 protein-protein interface
+        "direct contact"        has a significant P1-P2 protein-protein interface
         "weak/ambiguous contact"       interface present but area too small or p-value too high
-        "no contact (PROTAC-like)"     no P1-P2 interface detected (proteins held apart)
+        "no contact"            no P1-P2 interface detected (proteins held apart)
         "no PISA data"                 not_found / error
 
     NOTE: "covalent contact (hook-like)" has been deliberately removed.
@@ -892,10 +892,10 @@ def classify_mechanism(
         if row.get("pisa_fetch_status", "") in (STATUS_NOT_FOUND, STATUS_ERROR, STATUS_PENDING):
             return "no PISA data"
         if not row.get("pisa_has_pp_contact"):
-            return "no contact (PROTAC-like)"
+            return "no contact"
         if not significant.loc[row.name]:
             return "weak/ambiguous contact"
-        return "direct contact (glue-like)"
+        return "direct contact"
 
     df["pisa_mechanism_call"] = df.apply(_call, axis=1)
     return df
@@ -941,7 +941,7 @@ def inspect_pisa(
     """Print every interface for one structure with its classification.
 
     Use this to sanity-check entity/role mapping and see why a structure was
-    (or wasn't) called glue-like.
+    (or wasn't) called a direct contact.
 
         from src.pdbe_pisa_data_retrieval import inspect_pisa
         inspect_pisa(df_final_all, "8vl9")
@@ -1011,7 +1011,7 @@ if __name__ == "__main__":
     df = classify_mechanism(df)
 
     print(df["pisa_mechanism_call"].value_counts())
-    print(df.groupby("modality")["pisa_has_pp_contact"].mean())  # fraction glue-like
+    print(df.groupby("modality")["pisa_has_pp_contact"].mean())  # fraction with direct contact
 
     # Debug a single structure's interface classification:
     # inspect_pisa(df_final_all, "8vl9", entity_role_resolver=roles_from_p1_p2)

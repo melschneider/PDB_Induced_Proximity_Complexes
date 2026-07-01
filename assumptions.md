@@ -224,10 +224,10 @@ A `boundMoleculeId` looks like `bm1`, `bm2`, `bm3` — short sequential identifi
 
 | Column | Type | Notes |
 |--------|------|-------|
-| `pisa_fetch_status` | str | `"ok"` (interface found & classified), `"no_interface"` (fetched fine, no P1–P2 contact — expected for PROTAC-like entries), `"not_found"` (HTTP 404), `"error"`, or `"pending"`. |
-| `pisa_has_pp_contact` | bool | `True` ⇒ direct P1↔P2 interface exists (glue-like); `False` ⇒ PROTAC-like. Primary structural discriminator. |
+| `pisa_fetch_status` | str | `"ok"` (interface found & classified), `"no_interface"` (fetched fine, no P1–P2 contact), `"not_found"` (HTTP 404), `"error"`, or `"pending"`. |
+| `pisa_has_pp_contact` | bool | `True` ⇒ direct P1↔P2 interface exists; `False` ⇒ no direct contact. Primary structural discriminator. |
 | `pisa_interface_significant` | bool | Added by `classify_mechanism`. `True` when interface area ≥ 200 Å² **and** p-value ≤ 0.5 (both tunable parameters). |
-| `pisa_mechanism_call` | str | `"direct contact (glue-like)"`, `"weak/ambiguous contact"`, `"no contact (PROTAC-like)"`, or `"no PISA data"`. |
+| `pisa_mechanism_call` | str | `"direct contact"`, `"weak/ambiguous contact"`, `"no contact"`, or `"no PISA data"`. |
 | `pisa_data` | dict | `ip_area` (Å²), `ip_delta_g` (kcal/mol), `ip_solv_energy` (kcal/mol), `ip_p_value`, `ip_n_residues`, `ip_n_hbonds`, `ip_n_salt_bridges`, `ip_n_covalent`, `ip_n_disulfide`, `ip_n_vdw`, `ip_chains` (e.g. `"B / C"`), `ip_area_total`, `n_ip_interfaces`, `ip_residues_by_entity` (`{entity_id: [label_seq_id]}` — protein–protein interface residues per entity, consumed by Step 5.8), `assembly_n_interfaces`, `assembly_bsa_total`, `assembly_diss_energy`. Access as `row["pisa_data"]["ip_area"]` — there is no flat `pisa_ip_area` column on `df_final_with_pisa` itself; `binding_site_analysis.ipynb` expands the dict into flat columns at load time as a notebook-local convenience (see §15). |
 
 `pisa_ip_n_covalent` / `pisa_ip_n_disulfide` count **protein–protein** crosslink bonds at the P1–P2 interface — they are unrelated to the protein–ligand covalent bond that defines a molecular hook (§11i). Do not use them as a hook indicator.
