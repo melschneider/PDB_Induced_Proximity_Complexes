@@ -24,10 +24,13 @@ A Jupyter-based pipeline that mines the PDB for **induced-proximity ternary comp
 │   └── keyword_search_comparison.ipynb
 ├── scripts/
 │   ├── pdbe_conservation_data_retrieval.py   (class: PDBConservationRetriever)
-│   └── pdbe_pisa_data_retrieval.py           (functions: fetch_pisa_interfaces, classify_mechanism,
-│                                                make_session, pisa_display, inspect_pisa,
-│                                                roles_from_ubi_with_p1p2_fallback [default],
-│                                                roles_from_p1_p2, roles_from_ubi_split)
+│   ├── pdbe_pisa_data_retrieval.py           (functions: fetch_pisa_interfaces, classify_mechanism,
+│   │                                            make_session, pisa_display, inspect_pisa,
+│   │                                            roles_from_ubi_with_p1p2_fallback [default],
+│   │                                            roles_from_p1_p2, roles_from_ubi_split)
+│   └── plot_style.py                         (shared publication figure style: apply_style,
+│                                                PROXI_COLORS, MODALITY_COLORS, MECHANISM_COLORS,
+│                                                cm, save_fig, panel_label — see §18)
 ├── external_data/
 │   ├── mUbiSiDa_data_2013_10_22.xlsx
 │   ├── PSP_Ubiquitination_site_dataset.tsv
@@ -197,7 +200,7 @@ A `boundMoleculeId` looks like `bm1`, `bm2`, `bm3` — short sequential identifi
 | `boundMoleculeIds_all` | dict | `{boundMoleculeId: ccd_code}` — all bm IDs, unfiltered. |
 | `boundMoleculeIds_filtered` | dict | `{boundMoleculeId: ccd_code}` — only confirmed bridging instances. Iterated directly by Step 5.5's `fetch_bm_interactions_for_row`. |
 | `residues_involvement` | dict | `{"entity_id - boundMoleculeId": [residue_labels]}`. Residue labels like `"99E"` = position 99, amino acid E. |
-| `residueCounts` | dict | `{"entity_id - boundMoleculeId": int}` |
+| `residueCounts` | dict | `{"entity_id - boundMoleculeId": int}` — count of residues that bound molecule contacts on that entity (per-bm, matches `len(residues_involvement[key])` after the cell-34 fix; see §16 Gotcha 8). |
 | `valid_entity_sequences` | dict | `{entity_id_str: aa_sequence_str}` |
 | `interacting_protein_entity_to_bm` | dict | `{entity_id_str: [boundMoleculeId, ...]}` — all contacts, before filtering. |
 | `valid_interacting_protein_entity_to_bm` | dict | `{entity_id_str: [boundMoleculeId, ...]}` — only bridging contacts. |
@@ -272,7 +275,7 @@ Protein–protein interface columns (keyed by **entity_id only** — PISA report
 ### 7b. PDBe Graph API — binding sites (Step 4)
 - **URL:** `https://www.ebi.ac.uk/pdbe/api/v2/pdb/entry/binding_sites/{pdb_id}/{entity_id}`
 - **Method:** GET via persistent `session` with retry strategy
-- **Response shape:** `{pdb_id: {sequence: str, data: [{accession, additionalData: {residueCount}, residues: [{additionalData: {boundMoleculeId}, startIndex, endIndex}]}]}}`
+- **Response shape:** `{pdb_id: {sequence: str, data: [{accession, additionalData: {residueCount}, residues: [{additionalData: {boundMoleculeId}, startIndex, endIndex}]}]}}`. The API's `residueCount` is the accession-level total (summed over every copy of the CCD); the pipeline does **not** store it verbatim — it accumulates `len(residue_info)` per `boundMoleculeId` so the stored `residueCounts` is per bound molecule (§16 Gotcha 8).
 - **Retry:** `urllib3.util.retry.Retry(total=7, backoff_factor=1, status_forcelist=[429,500,502,503,504], respect_retry_after_header=True)`
 - **Threading:** `parallel_binding_site_filter(df, min_residues, max_workers=10)` — but called explicitly with `max_workers=5` for both the min-1 and min-2 passes.
 - **Called twice:** once for `min_residues=1` (→ `df_min1res`/`df_final`), once for `min_residues=2` (→ `df_min2res`/`df_raw_min2res`)
@@ -549,8 +552,8 @@ row_has_covalent_bond(row)        # bool
 |----------|-----------------------|------------------------------|
 | `dataset_analysis.ipynb` | `df_final_all.pkl`, `df_min2rescontact.pkl`, `ubi_uniprot_accessions.pkl`, `df_mglue.pkl`, and the three `*_ubipathway.pkl` files. **Does not currently load `df_bivalent.pkl` or `df_mhook.pkl`** — those two `read_pickle` lines are commented out in the load cell (harmless; nothing downstream references the uncommented broad-set variables, but if re-enabled the path must be `df_bivalent.pkl`, not `df_protac.pkl`, for the broad set). | All Step 1–5 columns. P1/P2/`interaction_type` from Step 5.2. |
 | `small_molecule_compound_analysis.ipynb` | `df_final_all.pkl`, the three `*_ubipathway.pkl` files, all five `compound_*.pkl` lookup tables | `valid_ligand_entity_to_id`, `compound_fragment_names`; compound tables indexed by `ccd_code` or `fragment_name` |
-| `binding_site_analysis.ipynb` | The three `*_ubipathway.pkl` files (concatenated with a `modality` label into `df_ubi_labelled`); separately fetches or loads `df_final_with_pisa.pkl` for PISA columns (Section 5) and expands `pisa_data` into flat `pisa_ip_*` columns at load time — this flat-column convenience is local to this notebook, not a property of the saved file itself; optionally loads `df_final_with_conservation.pkl` for Section 7 | `residues_involvement`, `valid_entity_sequences`, `anchored_proteins_P1`, `recruited_proteins_P2`, `bm_interaction_profile`, `ubi_uniprots`/`other_uniprots` (Section 6 UPS/other grouping), `pisa_has_pp_contact`/`pisa_data` (Section 5, after the PISA merge), `avg_binding_conservation_per_entity` (Section 7, after the conservation merge); `avg_pp_conservation_per_entity`/`highly_conserved_pp_residues_per_entity` (Section 7.1 protein–protein interface conservation, joined on `pdb_id`+`entity_id`). **Does not use `bsa_sum`** — that column is retired; all interface-size references use `pisa_data["ip_area"]` / the locally expanded `pisa_ip_area`. |
-| `ubiquitination_analysis.ipynb` | `df_mglue_ubipathway.pkl`, `df_protac_ubipathway.pkl`, `df_mhook_ubipathway.pkl`; **optionally** `df_final_with_pisa.pkl` for the protein–protein interface residues used in the Section 7 accessibility exclusion (falls back to protein–ligand residues only if absent) | `ubi_uniprots`, `other_uniprots`, `protein_entity_to_uniprot_primary_valid_int_only`, `valid_entity_sequences`; `pisa_data["ip_residues_by_entity"]` (from `df_final_with_pisa.pkl`, matched on `pdb_id`+`entity_id`) |
+| `binding_site_analysis.ipynb` | The three `*_ubipathway.pkl` files (concatenated with a `modality` label into `df_ubi_labelled`); separately fetches or loads `df_final_with_pisa.pkl` for PISA columns (Section 5) and expands `pisa_data` into flat `pisa_ip_*` columns at load time — this flat-column convenience is local to this notebook, not a property of the saved file itself; optionally loads `df_final_with_conservation.pkl` for Section 7 | `residues_involvement`, `valid_entity_sequences`, `anchored_proteins_P1`, `recruited_proteins_P2`, `bm_interaction_profile`, `ubi_uniprots`/`other_uniprots` (Section 6 UPS/other grouping), `pisa_has_pp_contact`/`pisa_data` (Section 5, after the PISA merge), `avg_binding_conservation_per_entity` (Section 7, after the conservation merge); `avg_pp_conservation_per_entity`/`highly_conserved_pp_residues_per_entity` (Section 7.1 protein–protein interface conservation, joined on `pdb_id`+`entity_id`). **Does not use `bsa_sum`** — that column is retired; all interface-size references use `pisa_data["ip_area"]` / the locally expanded `pisa_ip_area`. Builds its per-site frame via `extract_site_descriptors` + `keep_only_bridging_sites` + `keep_low_frequency_sites` (§17); every per-site figure (e.g. Fig 4D) reads the cleaned frame. |
+| `ubiquitination_analysis.ipynb` | `df_mglue_ubipathway.pkl`, `df_protac_ubipathway.pkl`, `df_mhook_ubipathway.pkl`; **optionally** `df_final_with_pisa.pkl` for the protein–protein interface residues used in the Section 7 accessibility exclusion (falls back to protein–ligand residues only if absent) | `ubi_uniprots`, `other_uniprots`, `protein_entity_to_uniprot_primary_valid_int_only`, `valid_entity_sequences`; `pisa_data["ip_residues_by_entity"]` (from `df_final_with_pisa.pkl`, matched on `pdb_id`+`entity_id`). Reconstructs its per-site frame via `extract_site_descriptors` + `keep_only_bridging_sites` + `keep_low_frequency_sites` (§17); the Section 7 accessibility classification and Fig 7's `tgt_data` depend on the cleaned frame, and `residue_count` is `len(residues)` (§16 Gotcha 8). |
 | `keyword_search_comparison.ipynb` | `df_final_all.pkl` plus all six modality files (`df_mglue`, `df_mglue_ubipathway`, `df_bivalent`, `df_protac_ubipathway`, `df_mhook`, `df_mhook_ubipathway`), loaded defensively via a `load_pickle_if_exists()` helper that prints and skips any missing file rather than raising | `pdb_id` only at the comparison-logic level; treats the broad/`_ubipathway` split as two independent comparison targets (see its own §1, which mirrors the main notebook's Output File Reference framing of `df_bivalent` verbatim) |
 | `custom_subsetting_examples.ipynb` | `df_final_all.pkl` | Any column; recipes are illustrative |
 
@@ -579,7 +582,7 @@ The analysis notebooks are written to read as *narrative + charts*, with the imp
 
 7. **`compound_summary` cross-links are stored as a JSON string** (`json.dumps(...)`) for CSV compatibility. Deserialise with `json.loads(row["cross_links"])` before use.
 
-8. **The PDBe binding-site API returns `residueCount` at the binding-site level (all residues contacting that ligand instance), not per-residue.** The same count is stored for all residues in that record in `residueCounts`.
+8. **`residueCounts` values are now per bound molecule (fixed), not the raw accession-level total.** The PDBe binding-site API reports `residueCount` grouped by ligand *accession* (CCD), i.e. summed over every physical copy of that CCD in the entity. The old pipeline stored that single inflated number against every `boundMoleculeId` sharing the CCD, so `residueCounts["<entity> - <bm>"]` did not match `len(residues_involvement["<entity> - <bm>"])`. Step 4 (pipeline cell 34) now accumulates `len(residue_info)` for the specific `boundMoleculeId`, so each stored count equals the number of residues that bound molecule actually contacts on that entity. Downstream site frames take the per-site residue count as `len(residues)` directly (see §17). When reading older pickles built before this fix, treat `residueCounts` as accession-level and recompute from `residues_involvement` if you need a per-bm count.
 
 9. **`valid_shared_ligands` (confirmed) ≠ `valid_shared_ligands_first_filter` (Step 2).** `valid_shared_ligands_first_filter` is the raw Step 2 candidate set and may include non-bridging ligands. `valid_shared_ligands` is updated in Step 4 post-processing to only retain entities whose CCD was confirmed by `boundMoleculeIds_filtered`. Always use `valid_shared_ligands` for filtering and annotation.
 
@@ -594,3 +597,53 @@ The analysis notebooks are written to read as *narrative + charts*, with the imp
 14. **`pisa_ip_n_covalent` is not a molecular-hook indicator.** It counts protein–protein crosslink bonds at the PISA-detected P1–P2 interface, which is conceptually unrelated to the protein–ligand covalent bond that defines a hook. Use `row_has_covalent_bond()` (from `bm_interaction_profile`, §11i) for hook detection, not any PISA column.
 
 15. **PISA columns require a separate load + merge.** `df_mglue`/`df_protac`/`df_mhook` loaded from the `*_ubipathway.pkl` files do not carry `pisa_data` or any other PISA column — those live only in `df_final_with_pisa.pkl` (Step 5.7, a separate file). Load it and `merge` on `pdb_id` before accessing PISA fields, as the Application Guide §C and `binding_site_analysis.ipynb` both do.
+
+---
+
+## 17. Per-Site Frame Construction and the Ride-Along Ligand Filters
+
+Two analysis notebooks (`binding_site_analysis.ipynb` and `ubiquitination_analysis.ipynb`) flatten the entry-level dataframes into a **per-site frame** with `extract_site_descriptors(df, modality_label=...)`, producing one row per `(protein entity, bound molecule)` contact surface. The columns are `pdb_id, entity_id, uniprot_id, protein_name, role, bound_molecule_id, ligand_id, residues, residue_count, sequence, chain_ids, modality`. `role` is UPS-membership-derived (§not P1/P2 rank), and `residue_count` is now `len(residues)` for that bound molecule (not the accession-level total — see §16 Gotcha 8).
+
+### 17a. Why a residual ligand filter is needed
+
+The entry-level frequency filter (pipeline cell 104) works at the **entry** level: an entry is kept if *any* of its ligands is rare. So an entry retained for a genuine bridging ligand (e.g. a glue) still carries its common cofactors (ADP, ATP, HEM, …) in `residues_involvement` / `boundMoleculeIds_filtered`. When `extract_site_descriptors` explodes the entry into per-site rows it emits those cofactor sites too, and they inherit the entry's modality label. Left unfiltered, the site frame mixes true bridging ligands with incidental single-pocket cofactors, which distorts any per-site statistic (Fig 4D ligand-site size, Fig 6B conservation-by-modality, and the ubiquitination accessibility classification behind Fig 7).
+
+### 17b. Two independent filters clean the site frame
+
+The per-site frame is cleaned by **two independent filters** applied to the combined frame (then re-split by modality). They catch different failure modes, so both are run; order does not affect the result (bridging-first by convention):
+
+1. **`keep_only_bridging_sites(site_df, key="entity_id")`** — the structural correctness guard. Retains sites whose bound molecule contacts ≥ 2 distinct proteins *within the same PDB entry*, re-applying ProxiPDB's instance-level bridging test at the per-site level. On clean current data it removes nothing, but it protects against non-bridging rows if upstream data changes (a re-run with different `min_residues`, a future PDBe change). **The default key is `entity_id`, which keeps homodimers** — two chains of the same protein modelled as two entities count as bridging two proteins and are retained. Pass `key="uniprot_id"` to switch to biological identity instead, which treats two chains of the same protein as one and so *excludes* homodimer-only bridges. Homodimers are kept by default.
+
+2. **`keep_low_frequency_sites(site_df, freq_lookup, threshold=60)`** — the chemical-relevance filter, and the one that actually removes the residual ADP contamination. The bridging test cannot remove promiscuous cofactors, because a cofactor like ADP can genuinely bridge two proteins in an entry and so passes the bridging test. This filter instead drops sites whose `ligand_id` is a high-frequency PDB compound, using the **same per-ligand PDB-frequency criterion the pipeline uses for modality assignment** (`lig_freq_threshold = 60`). Sites whose ligand has no frequency record are kept (conservative) but printed for inspection.
+
+`freq_lookup` is built once via `build_ligand_frequency_lookup(entry_df)` from the entry-level frame(s) that carry `frequency_in_pdb` (each value is `{ccd: freq}`), collapsed to a global max per CCD:
+
+```python
+freq_lookup = {}
+for d in entry_df["frequency_in_pdb"].dropna():
+    for ccd, f in (d or {}).items():
+        if f is not None:
+            freq_lookup[ccd] = max(freq_lookup.get(ccd, 0), f)
+```
+
+In `binding_site_analysis.ipynb` the entry frame is `df_ubi_labelled` (already in scope). In `ubiquitination_analysis.ipynb` there is no `df_ubi_labelled`, so the lookup is built from `pd.concat([df_mglue_ubi, df_protac_ubi, df_mhook_ubi])`, which carries the same `frequency_in_pdb` column. After both filters, the common-cofactor sanity check (`ligand_id` in ADP/ATP/GTP/GDP/NAD/FAD/HEM/…) should print none; any common cofactor that still survives is a genuine rare bridging case and should be inspected individually rather than blanket-dropped.
+
+### 17c. Which notebooks apply the filters, which are safe
+
+- **`binding_site_analysis.ipynb`** and **`ubiquitination_analysis.ipynb`** build from `extract_site_descriptors` and explode `residues_involvement`, so both apply `keep_only_bridging_sites` + `keep_low_frequency_sites`. Figure 4D and Figure 7 depend on the cleaned frames. In the ubiquitination notebook `extract_site_descriptors` and both filters are defined inline (cell 5), not imported.
+- **`dataset_analysis.ipynb`** and **`small_molecule_compound_analysis.ipynb`** are **safe**: they build from `valid_ligand_entity_to_id` / `e3_df` at the entry/pair level and do not explode `residues_involvement`. (Still worth confirming ADP is not in `ccds_all` in the compound notebook.)
+
+### 17d. Effect on manuscript numbers
+
+Only the per-site tick-label counts (`n` on Fig 4D / Fig 6B) and the site-size / accessibility distributions change. The funnel, mechanism, E3, and compound counts come from entry-level frames and are unaffected.
+
+---
+
+## 18. Publication Figure System
+
+Publication figures for the manuscript are generated by self-contained cells added at the **end** of the four analysis notebooks, using one shared style module.
+
+- **`scripts/plot_style.py`** defines the shared publication style, imported once at the top of each analysis notebook. Key exports: `apply_style()` (sets matplotlib rcParams — safe to call repeatedly, non-destructive), `PROXI_COLORS` (Okabe–Ito-derived colour-blind-safe palette), `MODALITY_COLORS` (fixed per-modality colours — the same colour for a modality in every figure: glue = blue, PROTAC = orange, hook = green), `MECHANISM_COLORS` (PISA mechanism-call colours), `cm(width_mm, height_mm)` (mm → inches figsize helper; JCheminform single column 85 mm, double column 170 mm), `save_fig(fig, path_stem, formats=("pdf","png"))` (multi-format save, `pdf.fonttype = 42` so text stays editable), and `panel_label(ax, "A")` (bold panel labels above the top-left corner). The import cell adds `scripts/` to `sys.path` regardless of the notebook's working directory.
+- **Figure placement:** the import cell goes at the top of all four analysis notebooks; Figure 2 → `dataset_analysis`; Figures 3, 4, 6 → `binding_site_analysis` (in that order); Figure 5 → `small_molecule_compound_analysis`; Figure 7 → `ubiquitination_analysis`. Figure 1 (funnel) is drawn by hand.
+- **No hardcoded statistics.** Each figure cell derives its numbers from a frame the notebook already builds (e.g. Fig 4 from `itype_long`; Fig 5B from `df_compliance_mod`; Fig 6C from `full_df_final`). The cells find these frames in scope only after a full top-to-bottom run; running out of order can leave a source frame undefined. Every cell degrades gracefully — a missing column prints a placeholder rather than crashing.
+- **Bugfix dependency (§17):** Fig 4D (ligand-site size) and Fig 7 (ubiquitination accessibility) read the per-site frame, so they depend on `keep_only_bridging_sites` + `keep_low_frequency_sites` having cleaned the ride-along cofactor sites and on the per-bm `residue_count` fix.

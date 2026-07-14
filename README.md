@@ -29,6 +29,7 @@ This repository focuses on building a structural database of induced proximity t
 |--------|-------------|
 | `pdbe_pisa_data_retrieval.py` | Fetches protein-protein interface data from PDBe PISA-lite, including the per-entity interface residues (consumed by the conservation step). |
 | `pdbe_conservation_data_retrieval.py` | Retrieves evolutionary conservation scores from PDBe for both protein–ligand and (optionally) protein–protein binding-site residues. |
+| `plot_style.py` | Shared publication figure style (Journal of Cheminformatics / BMC): colour-blind-safe palette, fixed per-modality colours, mm-based sizing, and vector (PDF/SVG) output with editable fonts. Imported at the top of each analysis notebook; used by the figure-generation cells. |
 
 ```
 / (repo root)
@@ -41,7 +42,9 @@ This repository focuses on building a structural database of induced proximity t
 │  └─ keyword_search_comparison.ipynb
 ├─ scripts/
 │  ├─ pdbe_conservation_data_retrieval.py
-│  └─ pdbe_pisa_data_retrieval.py
+│  ├─ pdbe_pisa_data_retrieval.py
+│  └─ plot_style.py                         # Shared publication figure style
+├─ figures/                                 # Publication figures (PDF + PNG), written by the figure cells
 ├─ external_data/
 │  ├─ mUbiSiDa_data_2013_10_22.xlsx        # Ubiquitination data (mUbiSiDa)
 │  ├─ PSP_Ubiquitination_site_dataset.tsv  # Ubiquitination data (PhosphoSitePlus)
@@ -64,6 +67,8 @@ This repository focuses on building a structural database of induced proximity t
 ```
 
 > **Note:** notebooks in `notebooks/` are the canonical, executable analyses. Use `outputs/` as the default I/O location (or adapt paths within the notebooks). Before writing new code against the pipeline or its outputs, see [`assumptions.md`](./assumptions.md) for the full column schema, ID/key-format conventions, API details, and known edge cases.
+
+> **Publication figures:** each analysis notebook ends with a self-contained figure-generation cell that writes a vector PDF plus a PNG preview to `figures/`, using the shared style in `scripts/plot_style.py`. Import `plot_style` and call `apply_style()` at the top of the notebook first. The cells derive all numbers from frames the notebook already builds, so run each notebook top-to-bottom from a clean kernel before regenerating figures. See `assumptions.md` §18.
 
 ## Quick Start: Run Locally
 
