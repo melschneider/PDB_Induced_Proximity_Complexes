@@ -249,7 +249,7 @@ def panel_label(ax, letter: str, dx: float = 0.0, dy: float = 0.7) -> None:
 def save_fig(fig, path_stem: str, formats=("pdf", "png"), dpi: int = 300) -> None:
     """Save a figure to multiple formats with one call.
 
-    save_fig(fig, "figures/fig3_mechanism")  ->  fig3_mechanism.pdf + .png
+    save_fig(fig, "../outputs/figures/fig3_mechanism")  ->  fig3_mechanism.pdf + .png
     Use pdf/svg for submission and revision; png only for quick preview or
     slide use. Convert the final pdf to 300/600 dpi TIFF at the very end if the
     journal insists (see the figures guide).
@@ -271,5 +271,5 @@ if __name__ == "__main__":
     ax.set_xticks([])
     ax.set_yticks([])
     ax.set_title("ProxiPDB palette")
-    save_fig(fig, "figures/_palette_check", formats=("png",))
-    print("Wrote figures/_palette_check.png")
+    save_fig(fig, "../outputs/figures/_palette_check", formats=("png",))
+    print("Wrote ../outputs/figures/_palette_check.png")
