@@ -44,7 +44,6 @@ This repository focuses on building a structural database of induced proximity t
 │  ├─ pdbe_conservation_data_retrieval.py
 │  ├─ pdbe_pisa_data_retrieval.py
 │  └─ plot_style.py                         # Shared publication figure style
-├─ figures/                                 # Publication figures (PDF + PNG), written by the figure cells
 ├─ external_data/
 │  ├─ mUbiSiDa_data_2013_10_22.xlsx        # Ubiquitination data (mUbiSiDa)
 │  ├─ PSP_Ubiquitination_site_dataset.tsv  # Ubiquitination data (PhosphoSitePlus)
@@ -57,7 +56,9 @@ This repository focuses on building a structural database of induced proximity t
 │  ├─ compound_summary.csv / .pkl          # CCD code → identity, ~25 physchem props, cross-links
 │  ├─ compound_interactions.csv / .pkl     # Long-format: CCD × interaction type × atom × residue × count
 │  ├─ compound_similar_compounds.csv / .pkl  # Stereoisomers, same-scaffold, and similar CCD compounds
+│  ├─ compound_ligand_class.csv / .pkl     # CCD code → chemical class (ClassyFire + PDBe cofactors)
 │  ├─ accessible_ubi_sites.csv             # Accessible ubiquitination sites per recruited target
+│  ├─ figures/                             # Publication figures (PDF + PNG), written by the figure cells
 │  └─ ...                                  # Conservation, PISA, and other intermediate outputs
 ├─ environment.yml
 ├─ uv.lock
@@ -68,7 +69,7 @@ This repository focuses on building a structural database of induced proximity t
 
 > **Note:** notebooks in `notebooks/` are the canonical, executable analyses. Use `outputs/` as the default I/O location (or adapt paths within the notebooks). Before writing new code against the pipeline or its outputs, see [`assumptions.md`](./assumptions.md) for the full column schema, ID/key-format conventions, API details, and known edge cases.
 
-> **Publication figures:** each analysis notebook ends with a self-contained figure-generation cell that writes a vector PDF plus a PNG preview to `figures/`, using the shared style in `scripts/plot_style.py`. Import `plot_style` and call `apply_style()` at the top of the notebook first. The cells derive all numbers from frames the notebook already builds, so run each notebook top-to-bottom from a clean kernel before regenerating figures. See `assumptions.md` §18.
+> **Publication figures:** each analysis notebook ends with a self-contained figure-generation cell that writes a vector PDF plus a PNG preview to `../outputs/figures/`, using the shared style in `scripts/plot_style.py`. Import `plot_style` and call `apply_style()` at the top of the notebook first. The cells derive all numbers from frames the notebook already builds, so run each notebook top-to-bottom from a clean kernel before regenerating figures. See `assumptions.md` §18.
 
 ## Quick Start: Run Locally
 
@@ -150,6 +151,7 @@ The `PDB_induced_proximity_ternary_complexes` notebook is the primary execution 
 | 5.1–5.4 | **Enrichment annotation:** Frequency in PDB, compound role assignment, UniProt name lookup, UPS accession classification. |
 | 5.5 | **Bound-molecule interaction retrieval.** Queries the PDBe bound-molecule-interactions endpoint for every bridging ligand instance, storing per-entity interaction type counts (H-bonds, hydrophobics, π-contacts, van der Waals, ionic, covalent) and per-residue detail in `bm_interaction_profile`. Covalent protein–ligand bonds — the defining feature of molecular hooks — are detected here. |
 | 5.6 | **Small molecule compound annotation.** Four PDBe compound endpoints queried in parallel for every unique bridging CCD code, producing five companion lookup tables (`compound_fragments`, `compound_scaffolds`, `compound_summary`, `compound_interactions`, `compound_similar_compounds`) and one new `df_final` column. |
+| 5.6b | **Ligand chemical class annotation.** ClassyFire structural taxonomy (by InChIKey, already present in `compound_summary`) plus PDBe's curated cofactor list (single unparameterised API call, 27 CoFactor-database classes) plus `compound_type`, producing `compound_ligand_class`: an orthogonal, chemistry-based annotation (cofactor / lipid / saccharide / other) alongside the `frequency_in_pdb` popularity heuristic used for modality assignment. Annotates, does not filter — a lipid or cofactor label is not a "not a real ligand" verdict. |
 | 5.7 | **PISA protein–protein interface retrieval.** Fetches polymer–polymer interface data from the PISA-lite API. Interfaces are classified using UPS-membership annotation (`ubi_uniprots`/`other_uniprots`) as the primary role resolver, correctly handling multi-subunit E3s and 4-body complexes. Stores all numeric metrics in a compact `pisa_data` dict column plus four scalar discriminators: `pisa_fetch_status`, `pisa_has_pp_contact`, `pisa_interface_significant`, `pisa_mechanism_call`. Also records the protein–protein interface residues per entity (`pisa_data["ip_residues_by_entity"]`) for use by Step 5.8. |
 | 5.8 | **Evolutionary conservation:** Per-residue conservation scores via PDBe at two binding surfaces: the protein–ligand binding-site residues, and — when Step 5.7 has been run — the protein–protein interface residues (a second conservation layer scored from the same cached per-entity data, at no extra API cost). |
 | 6 | **Dataset subsetting.** Molecular hooks defined by the covalent protein–ligand bond flag (from Step 5.5). Single-residue entries are rescued into glues/PROTACs when they carry strong π-interactions or ≥ 2 H-bonds, or are higher-order (4-body+) complexes. Produces `df_mglue`, `df_bivalent`, `df_mhook` and UPS-filtered subsets (`df_mglue_ubipathway`, `df_protac_ubipathway`, `df_mhook_ubipathway`). |
@@ -177,6 +179,25 @@ Four PDBe endpoints are queried in a single parallel fetch (4 × N simultaneous 
 | `compound_similar_compounds.csv/pkl` | long format | `source_ccd`, `relation`, `chem_comp_id`, `name`, `similarity_score` |
 
 **One new column in `df_final_all`:** `compound_fragment_names`: sorted list of fragment names for the bridging compound; join key into `compound_fragments`.
+
+### Step 5.6b: Ligand Chemical Class Annotation (detail)
+
+Answers a question `frequency_in_pdb` cannot: *is this bridging ligand a designed molecule, or a
+structural lipid/cofactor?* A common ligand and a rare one are separated by popularity; a
+cofactor and a genuine natural glue (e.g. cardiolipin bridging respiratory-supercomplex subunits)
+are not — both can be common. Three sources, combined into one lookup table, keyed by `ccd_code`:
+
+| Source | Method | Coverage note |
+|--------|--------|---------------|
+| ClassyFire | Queried by InChIKey (from `compound_summary`) for structural taxonomy (kingdom/superclass/class/subclass); lipid rule follows the BioDolphin convention (superclass "Lipids and lipid-like molecules", or "Phenylpropanoids and polyketides" with lipid/prenol/terpene terms) | Rate-limited to ~10 GET/s; a 404 means "not yet classified", not a fetch failure |
+| PDBe cofactors | `GET /v2/pdb/compound/cofactors` — **no parameters, one call** for the whole 27-class CoFactor-database mapping | Enzyme-cofactor scoped (may miss ATP/GTP); named biological classes (Heme, FAD, NAD, Coenzyme A, ...) rather than structural ones |
+| `compound_type` | Already fetched in Step 5.6 (wwPDB `_chem_comp.type`) | Catches saccharides (e.g. NAG) neither of the above covers |
+
+**Output:** `compound_ligand_class.csv/pkl`, one row per CCD, with a convenience `ligand_class`
+label (`cofactor` > `lipid` > `saccharide` > `other (classified)` > `unclassified`, in priority
+order) plus the underlying booleans and raw ClassyFire/cofactor-class fields. This is an
+**annotation, not a filter** — see `assumptions.md` §19 for why, and the diagnostic
+(`dataset_analysis.ipynb`) that motivated building it.
 
 ### Key Features
 
@@ -206,7 +227,7 @@ Four PDBe endpoints are queried in a single parallel fetch (4 × N simultaneous 
 | Section | Title | What it shows |
 |---------|-------|---------------|
 | 1 | Overview & Scientific Purpose | Scope, datasets loaded, and how to interpret each analysis |
-| 2 | Loading the Datasets | Loads `df_final_all`, modality subsets, and UPS-filtered variants; **Key Numbers at a Glance** (one-screen KPI snapshot) and **Quick Composition Counts** (deposition year, assembly type, experimental method, UniProt accession coverage) |
+| 2 | Loading the Datasets | Loads `df_final_all`, modality subsets, and UPS-filtered variants; **Key Numbers at a Glance** (one-screen KPI snapshot) and **Quick Composition Counts** (deposition year, assembly type, experimental method, UniProt accession coverage). **Protein-partner topology**: classifies every entry as exactly-two-partners vs. higher-order using `interaction_type`, corrected for cofactor false positives via `frequency_in_pdb` (a naive count is dominated by promiscuous lipids/cofactors — see `assumptions.md` §19). **Ligand chemical class** (`compound_ligand_class`, Step 5.6b): cross-tabulates chemical class against topology to surface natural-glue candidates — non-drug-like chemistry (lipid/cofactor) that nonetheless bridges >2 proteins. |
 | 3 | Structural & Ligand Distributions | Deposition year, resolution, and ligand MW distributions across modalities |
 | 4 | Temporal Growth of the Field | Cumulative deposition curves by modality and experimental method; cryo-EM vs. X-ray trends |
 | 5 | E3 Ligase Landscape | E3 ligase frequency, target diversity per E3, and UPS protein role classification (P1/P2 structural view vs. biological identity) |
