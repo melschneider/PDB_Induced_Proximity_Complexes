@@ -27,9 +27,10 @@ This repository focuses on building a structural database of induced proximity t
 
 | Script | Description |
 |--------|-------------|
-| `pdbe_pisa_data_retrieval.py` | Fetches protein-protein interface data from PDBe PISA-lite, including the per-entity interface residues (consumed by the conservation step). |
-| `pdbe_conservation_data_retrieval.py` | Retrieves evolutionary conservation scores from PDBe for both protein–ligand and (optionally) protein–protein binding-site residues. |
-| `plot_style.py` | Shared publication figure style (Journal of Cheminformatics / BMC): colour-blind-safe palette, fixed per-modality colours, mm-based sizing, and vector (PDF/SVG) output with editable fonts. Imported at the top of each analysis notebook; used by the figure-generation cells. |
+| `pdbe_pisa_data_retrieval.py` | Fetches protein-protein interface data from PDBe PISA-lite, including the per-entity interface residues (consumed by the conservation step). Pure parsing/classification helpers are covered by `tests/test_pisa_logic.py`. |
+| `pdbe_conservation_data_retrieval.py` | Retrieves evolutionary conservation scores from PDBe for both protein–ligand and (optionally) protein–protein binding-site residues. Pure parsing methods are covered by `tests/test_conservation.py`. |
+| `notebook_helpers.py` | Pure-logic filtering and validation helpers extracted from notebook cells (same behaviour as the notebook definitions) so they can be unit-tested. Covered by `tests/test_notebook_helpers.py`. |
+| `plot_style.py` | Shared publication figure style (Journal of Cheminformatics / BMC): colour-blind-safe palette, fixed per-modality colours, mm-based sizing, and vector (PDF/SVG) output with editable fonts. Imported at the top of each analysis notebook; used by the figure-generation cells. Covered by `tests/test_plot_style.py`. |
 
 ```
 / (repo root)
@@ -43,7 +44,14 @@ This repository focuses on building a structural database of induced proximity t
 ├─ scripts/
 │  ├─ pdbe_conservation_data_retrieval.py
 │  ├─ pdbe_pisa_data_retrieval.py
+│  ├─ notebook_helpers.py                  # Pure-logic helpers extracted from notebook cells
 │  └─ plot_style.py                         # Shared publication figure style
+├─ tests/
+│  ├─ test_pisa_logic.py                   # PISA pure-logic helpers
+│  ├─ test_conservation.py                 # Conservation parser methods
+│  ├─ test_plot_style.py                   # Plot style utilities
+│  ├─ test_notebook_helpers.py             # Extracted notebook filtering logic
+│  └─ conftest.py                          # Shared fixtures
 ├─ external_data/
 │  ├─ mUbiSiDa_data_2013_10_22.xlsx        # Ubiquitination data (mUbiSiDa)
 │  ├─ PSP_Ubiquitination_site_dataset.tsv  # Ubiquitination data (PhosphoSitePlus)
@@ -113,6 +121,36 @@ papermill notebooks/PDB_induced_proximity_ternary_complexes.ipynb \
 
 jupyter nbconvert --to html outputs/PDB_induced_proximity_ternary_complexes.executed.ipynb
 ```
+
+## Testing
+
+The project ships a small, focused unit test suite (`pytest`) that targets the
+pure logic behind the pipeline — not high coverage for its own sake. It has
+three layers:
+
+1. **Layer 1 — `scripts/` pure logic** (no mocks needed): tests for the PISA
+   interface parsing/classification helpers, the conservation parser methods,
+   and the plot style utilities (`tests/test_pisa_logic.py`,
+   `tests/test_conservation.py`, `tests/test_plot_style.py`).
+2. **Layer 2 — notebook-scoped helpers** (`tests/test_notebook_helpers.py`):
+   the filtering and validation logic that lives inside notebook cells
+   (`filter_by_weight`, `row_has_covalent_bond`, `filter_higher_order`,
+   `row_has_strong_single_residue_interaction`, etc.) has been extracted into
+   the importable `scripts/notebook_helpers.py` with identical behaviour.
+3. **Layer 3 — integration smoke test** (optional): a single test that executes
+   the main notebook end-to-end with mocked network responses; currently
+   omitted to keep the suite minimal, and can be added later if needed.
+
+No tests make network calls. Network-dependent functions (PDBe/UniProt
+fetchers) are intentionally not mocked in the unit suite — they are covered by
+running the pipeline notebooks themselves.
+
+**Run the tests:**
+```bash
+uv run pytest tests/ -v --tb=short
+```
+
+The suite currently contains **115 tests** and runs in under a second.
 
 ## Dependencies
 

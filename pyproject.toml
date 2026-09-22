@@ -22,4 +22,16 @@ dependencies = [
   "pip",
   "ipython_genutils",
   "scikit-learn>=1.8.0",
+  "pytest>=7.0",
+  "pytest-mock>=3.10",
 ]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+    "pytest-mock>=3.15.1",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

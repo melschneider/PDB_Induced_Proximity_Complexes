@@ -354,7 +354,7 @@ These objects are created once and reused; new code must not re-create them blin
 | `ubi_uniprot_dict` | Step 5.4 (cell ~69) | dict | `{accession: protein_full_name}`. Saved to `../outputs/ubi_uniprot_dict.json`. |
 | `accession_to_entry_name` | Step 5.3 (cell 66) | dict | `{uniprot_accession: entry_name}`. Not saved to disk; re-fetched on re-run. |
 | `compound_lookup` | Step 5.6 (cell 84) | dict | `{ccd_code: {endpoint: data}}`. Not saved to disk. |
-| `covalent_bm_ids`, `row_has_covalent_bond` | Step 5.5 (cell 82) | functions | Not data objects, but module-level functions defined in a notebook cell rather than an importable script — Step 6.1 calls `row_has_covalent_bond` directly and will `NameError` if Step 5.5 hasn't run in the current kernel. |
+| `covalent_bm_ids`, `row_has_covalent_bond` | Step 5.5 (cell 82) **and** `scripts/notebook_helpers.py` | functions | Defined in a notebook cell and also exported from the importable `scripts/notebook_helpers.py` with identical behaviour. Step 6.1 calls `row_has_covalent_bond` directly; importing from `scripts/notebook_helpers` avoids the fresh-kernel `NameError` (see §12, gotcha 12). |
 
 ---
 
@@ -598,7 +598,7 @@ The analysis notebooks are written to read as *narrative + charts*, with the imp
 
 11. **The broad PROTAC/bivalent set has two different names depending on whether you're reading code or reading disk.** In Step 6.1's own code, the in-memory variable is `df_protac` and the threshold is `protac_range` — but it is saved to disk as `df_bivalent.csv`/`df_bivalent.pkl`. `pd.read_pickle("../outputs/df_protac.pkl")` will fail (no such file); use `df_bivalent.pkl`. The UPS-filtered variant keeps the `protac` name on both sides: `df_protac_ubipathway.pkl`. See §11h.
 
-12. **Step 6.1 depends on Step 5.5 having already run in the kernel.** `row_has_covalent_bond` and `covalent_bm_ids` are defined in the Step 5.5 cell, not in an importable script. A fresh-kernel partial re-run that skips Step 5.5 and jumps to Step 6.1 raises `NameError`.
+12. **Step 6.1 depends on Step 5.5 having already run in the kernel.** `row_has_covalent_bond` and `covalent_bm_ids` are defined in the Step 5.5 cell, not in an importable script. A fresh-kernel partial re-run that skips Step 5.5 and jumps to Step 6.1 raises `NameError`. Both functions are also exported from `scripts/notebook_helpers.py` with identical behaviour — importing from there avoids the fresh-kernel issue entirely.
 
 13. **`pisa_data` is a nested dict, not flat columns.** On `df_final_with_pisa` itself there is no `pisa_ip_area` column — use `row["pisa_data"].get("ip_area")`. The flat `pisa_ip_*` names only exist inside `binding_site_analysis.ipynb`, which expands the dict at load time as a notebook-local convenience; don't assume that expansion has happened on a freshly loaded `df_final_with_pisa.pkl` in a new script.
 
@@ -745,3 +745,52 @@ distinct scaffolds observed from identical underlying data before the fix). Chan
 `sorted(set(valid_lig_dict.values()))` for a deterministic tie-break; confirmed fixed (single
 stable output block across re-execution, versus 2–4 divergent blocks before). Current confirmed
 count: 1,100 distinct Murcko scaffolds.
+
+---
+
+## 20. Unit Test Suite
+
+**Added:** a focused pytest suite targeting the pure-logic layer of the pipeline.
+
+### Structure
+
+```
+tests/
+  conftest.py              # Shared fixtures (sample DataFrames, mock profiles)
+  test_pisa_logic.py       # 50 tests for pdbe_pisa_data_retrieval.py helpers
+  test_conservation.py     # 25 tests for PDBConservationRetriever parsing
+  test_plot_style.py       # 12 tests for plot_style.py utilities
+  test_notebook_helpers.py # 28 tests for extracted notebook filtering logic
+```
+
+**Total: 115 tests, < 1 second runtime, zero network calls.**
+
+### What is tested
+
+Layer 1 — deterministic pure-logic functions in `scripts/`:
+- `_norm_chain`, `parse_entity_to_chains`, `_interface_sides`, `_classify_interface`, `_interface_metrics`, `_seq_ids_from_molecules`, `_seq_ids_from_bonds`, `_build_chain_maps`, `_empty_summary`, `roles_from_p1_p2`, `roles_from_ubi_split`, `roles_from_ubi_with_p1p2_fallback`
+- `PDBConservationRetriever.parse_valid_entities`, `parse_binding_sites`, `extract_residue_number`, `parse_pp_residues`, `calculate_binding_site_conservation`
+- `cm`, `modality_key`, `_lighten`
+
+Layer 2 — notebook filtering/validation logic, extracted to `scripts/notebook_helpers.py`:
+- `filter_by_weight`, `filter_by_ligand_frequency`, `filter_by_uniprot_set`, `filter_min_residues`, `is_higher_order_row`, `filter_higher_order`, `row_has_strong_single_residue_interaction`, `covalent_bm_ids`, `row_has_covalent_bond`
+- Boundary conditions at MW cutoffs (200/700/1700 Da) and residue-count thresholds
+
+### What is NOT tested (deliberate)
+
+- Network-dependent functions (`fetch_pisa_interfaces`, `fetch_score_map`, `fetch_bm_interaction_profile`, UniProt API callers)
+- Plotting side effects (`apply_style`, `save_fig`)
+- Dataframe row counts or specific data values
+- Notebook orchestration cells
+
+### Dependencies added
+
+`pytest>=7.0` and `pytest-mock>=3.10` added to `[project.dependencies]` and `[dependency-groups].dev` in `pyproject.toml`. No new runtime dependencies.
+
+### Mocking strategy
+
+**No HTTP-level mocking is used.** Tests exercise pure functions directly with plain `assert` statements and `pytest` fixtures. Network-dependent code is tested by running the pipeline notebooks themselves. This keeps the test suite minimal and avoids fixture bloat.
+
+### Extraction note
+
+The notebook-scoped functions (`filter_by_weight`, `row_has_covalent_bond`, etc.) were extracted into `scripts/notebook_helpers.py`. This is **additive** — the notebook cells still define the same names at runtime, so existing notebook code continues to work unchanged. The extraction makes the logic unit-testable without modifying the pipeline behaviour.
