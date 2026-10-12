@@ -54,9 +54,9 @@ A Jupyter-based pipeline that mines the PDB for **induced-proximity ternary comp
 | 1 — Broad retrieval | cells 8–15 | PDBe Solr API | `pdb_data` (dict) | run-dependent (last observed ~28,000+ PDB IDs) |
 | 2 — First filtering | cells 16–21 | `pdb_data` | `df_pdbs_filtered__sharedligand_mw_ppi` | run-dependent (last observed ~10,200–10,300) |
 | 3 — Data wrangling | cells 22–34 | above | same df (3 columns added/reformatted) | no change |
-| 4 — Interface validation | cells 35–50 | above | `df_final` (min1res), `df_raw_min2res` (raw Step 4 min2res) | run-dependent |
+| 4 — Interface validation | cells 35–50 | above | `df_final` (single API pass at `min_residues=1`) | run-dependent |
 | 5 — Annotation (8 sub-steps, 5.1–5.8) | cells 49–104 | `df_final` | `df_final` (columns added in-place); `df_final_with_conservation`, `df_final_with_pisa` (separate, Steps 5.7/5.8) | no change to `df_final` row count |
-| 6 — Subsetting | cells 105–117 | `df_final` + `df_raw_min2res` | `df_mglue`, `df_bivalent` (saved name; in-memory var is `df_protac`), `df_mhook` + UPS-pathway-filtered variants | varies |
+| 6 — Subsetting | cells 105–117 | `df_final` | `df_mglue`, `df_bivalent` (saved name; in-memory var is `df_protac`), `df_mhook` + UPS-pathway-filtered variants | varies |
 
 > Entry counts above are illustrative from a prior run and will drift as the PDB grows; treat as approximate and re-derive from the notebook's own printed output, not from this table.
 
@@ -82,21 +82,20 @@ A Jupyter-based pipeline that mines the PDB for **induced-proximity ternary comp
 ```
 pdb_data (dict)
   └─ df_pdbs_filtered__sharedligand_mw_ppi   (Step 2+3)
-       └─ df_final          (Step 4, min_residues=1 filter pass; gains bm_interaction_profile in Step 5.5)
-       └─ df_raw_min2res    (Step 4, min_residues=2 filter pass — NO Step 5 annotations)
+       └─ df_final          (Step 4, ONE API pass at min_residues=1; gains all Step 5 annotations)
             │
-            │ [Step 6.1] filter_min_residues(df_final, df_raw_min2res)
-            ├──→ df_final_min2res    (entries in df_final also in df_raw_min2res; has all Step 5 annotations)
+            │ [Step 6.1] filter_by_residue_contacts(df_final, MIN_RESIDUE_CONTACTS)
+            ├──→ df_final_minres     (rows passing the threshold, CONTENTS pruned to the surviving contacts)
             │       └─ df_freq500, df_freq60  (ligand-frequency filtered)
             │            └─ df_freq60, minus covalent_pdb_ids
             │                 ├──→ df_mglue   (filter_by_weight, mglue_range)
             │                 └──→ df_protac  (filter_by_weight, protac_range) — saved as df_bivalent.csv/.pkl
             │
-            └──→ df_1_residue_contact   (entries in df_final NOT in df_raw_min2res)
-                    └─ df_freq500_1rescontact, df_freq60_1rescontact
-                         └─ df_1res_noncov = df_freq60_1rescontact, minus covalent_pdb_ids
+            └──→ df_below_minres     (remaining rows, returned UNMODIFIED)
+                    └─ df_freq500_below, df_freq60_below
+                         └─ df_below_noncov = df_freq60_below, minus covalent_pdb_ids
                               ├──→ df_higher_order_rescued (filter_higher_order, mglue_range)  → merged into df_mglue
-                              └──→ df_1res_strong (row_has_strong_single_residue_interaction)
+                              └──→ df_below_strong (row_has_strong_single_residue_interaction)
                                        ├──→ df_strong_glue_rescued   (mglue_range)   → merged into df_mglue
                                        └──→ df_strong_protac_rescued (protac_range)  → merged into df_protac/df_bivalent
 
@@ -108,11 +107,11 @@ df_mglue, df_protac (df_bivalent), df_mhook
     └─[Step 6.1, filter_by_uniprot_set]──→ df_mglue_ubipathway, df_protac_ubipathway, df_mhook_ubipathway
 ```
 
-**Important:** `df_raw_min2res` (cell 38) is the raw Step 4 output with no Step 5 annotations. `df_final_min2res` (cell 110 onwards) is the fully-annotated subset, created by `filter_min_residues(df_final, df_raw_min2res)`. Never use `df_raw_min2res` for analysis or annotation.
+**Important:** there is only ONE Step 4 API pass, at `min_residues=1` — the broadest threshold. Every stricter residue-contact dataset is re-derived in Step 6.1 from the `residueCounts` column, which already records the residue count of each (protein entity, `boundMoleculeId`) pair. `df_final_minres` is therefore fully annotated, and the old undecorated `df_raw_min2res` frame no longer exists.
 
-All Step 5 annotations (`frequency_in_pdb`, `anchored_proteins_P1`, `interaction_type`, `ubi_uniprots`, `bm_interaction_profile`, etc.) are applied to **`df_final`** (the min-1-residue dataset), not only to `df_final_min2res`. `df_raw_min2res` carries none of these annotations.
+All Step 5 annotations (`frequency_in_pdb`, `anchored_proteins_P1`, `interaction_type`, `ubi_uniprots`, `bm_interaction_profile`, etc.) are applied to **`df_final`** (the min-1-residue dataset). `filter_by_residue_contacts()` then prunes them to the surviving contacts, so `df_final_minres` carries all of them, consistently filtered.
 
-**Molecular hooks are no longer derived from the 1-residue stream.** `df_mhook` is built from `df_covalent` — entries with at least one detected protein–ligand covalent bond, identified by `row_has_covalent_bond()` from `bm_interaction_profile` — independent of residue contact count. See §11i.
+**Molecular hooks are no longer derived from the below-threshold stream.** `df_mhook` is built from `df_covalent` — entries with at least one detected protein–ligand covalent bond, identified by `row_has_covalent_bond()` from `bm_interaction_profile` — independent of residue contact count. See §11i.
 
 ---
 
@@ -280,8 +279,8 @@ Protein–protein interface columns (keyed by **entity_id only** — PISA report
 - **Method:** GET via persistent `session` with retry strategy
 - **Response shape:** `{pdb_id: {sequence: str, data: [{accession, additionalData: {residueCount}, residues: [{additionalData: {boundMoleculeId}, startIndex, endIndex}]}]}}`. The API's `residueCount` is the accession-level total (summed over every copy of the CCD); the pipeline does **not** store it verbatim — it accumulates `len(residue_info)` per `boundMoleculeId` so the stored `residueCounts` is per bound molecule (§16 Gotcha 8).
 - **Retry:** `urllib3.util.retry.Retry(total=7, backoff_factor=1, status_forcelist=[429,500,502,503,504], respect_retry_after_header=True)`
-- **Threading:** `parallel_binding_site_filter(df, min_residues, max_workers=10)` — but called explicitly with `max_workers=5` for both the min-1 and min-2 passes.
-- **Called twice:** once for `min_residues=1` (→ `df_min1res`/`df_final`), once for `min_residues=2` (→ `df_min2res`/`df_raw_min2res`)
+- **Threading:** `parallel_binding_site_filter(df, min_residues, max_workers=10)` — called explicitly with `max_workers=5`.
+- **Called once,** at `min_residues=1` (→ `df_min1res`/`df_final`). This is the broadest threshold and a strict superset of every stricter one: a bound molecule bridging two entities with ≥ N residues each necessarily bridges them with ≥ 1. Stricter datasets are re-derived offline by Step 6.1's `filter_by_residue_contacts()` — see §17a.
 
 ### 7c. PDBe bound molecule interactions — Step 5.5
 - **URL:** `https://www.ebi.ac.uk/pdbe/api/v2/pdb/bound_molecule_interactions/{pdb_id}/{bm_id}`
@@ -376,13 +375,13 @@ The global `session` (Step 4) uses `HTTPAdapter` with `Retry(total=7, backoff_fa
 |-----------|-------|---------------|-----------|
 | Min ligand MW for candidate selection | 150 Da | hardcoded in Step 2 | `filter_by_sharedligand_mw_ppi_loi` |
 | Min protein weight | 2000 Da | hardcoded in Step 2 | `filter_by_sharedligand_mw_ppi_loi` |
-| Min residue contacts (broad dataset) | 1 | `min_residues=1` | Step 4, → `df_final` |
-| Min residue contacts (strict dataset) | 2 | `min_residues=2` | Step 4, → `df_raw_min2res` |
+| Min residue contacts (API pass) | 1 | `min_residues=1` | Step 4, → `df_final` |
+| Min residue contacts (strict dataset) | 2 | `MIN_RESIDUE_CONTACTS` | Step 6.1, → `df_final_minres` (no API call) |
 | Ligand PDB frequency — less restrictive | 500 | `lig_freq_threshold_500` | Step 6.1 |
 | Ligand PDB frequency — more restrictive | 60 | `lig_freq_threshold_60` | Step 6.1, used for `df_mglue`/`df_protac` (`df_bivalent`)/`df_mhook` |
 | Molecular glue MW range | 200–700 Da | `mglue_range = (200, 700)` | Step 6.1, → `df_mglue` |
 | Bivalent molecule MW range | 700–1700 Da | `protac_range = (700, 1700)` | Step 6.1, → `df_protac` (saved as `df_bivalent`); UPS-filtered subset is `df_protac_ubipathway`. Variable name kept as `protac_range` internally — see §11h. |
-| Molecular hook MW range | 200–1700 Da | `mhook_range = (200, 1700)` | Step 6.1, → `df_mhook` (applied to `df_freq60_covalent`, not the 1-residue stream — see §11i) |
+| Molecular hook MW range | 200–1700 Da | `mhook_range = (200, 1700)` | Step 6.1, → `df_mhook` (applied to `df_freq60_covalent`, not the below-threshold stream — see §11i) |
 | Strong single-residue rescue: π-type interaction types | `{"aromatic","FT","ET","OT","CARBONPI","DONORPI","AMIDERING"}` | `PI_ITYPES` | Step 6.1, `row_has_strong_single_residue_interaction` |
 | Strong single-residue rescue: H-bond interaction types | `{"hbond","weak_hbond"}` | `HBOND_ITYPES` | Step 6.1, same function |
 | Strong single-residue rescue: min H-bond count | 2 | `MIN_STRONG_HBONDS` | Step 6.1, same function |
@@ -397,7 +396,7 @@ The global `session` (Step 4) uses `HTTPAdapter` with `Retry(total=7, backoff_fa
 Some `boundMoleculeId` instances contact 3 proteins simultaneously (e.g. `9efv`, `9sv3`). These are correctly handled as follows:
 
 - **Step 5.2 (`annotate_anchored_recruited_with_counts`):** The guard is `len(entity_counts) >= 2` (not `== 2`). P1 = protein with highest residue count; P2 = all remaining proteins. `interaction_type` is set to `"higher_order_4body"` (or `"higher_order_5body"` etc., via `f"higher_order_{n_proteins + 1}body"`).
-- **Step 6.1 (rescue logic):** Higher-order entries that land in the 1-residue stream (because a P2 has only 1 residue contact) are detected by `filter_higher_order()` (checks `interaction_type` values starting with `"higher_order_"`) on `df_1res_noncov` (the covalent-excluded 1-residue pool — see §11i), filtered by `mglue_range`, and merged into `df_mglue` via `pd.concat(...).drop_duplicates(subset="pdb_id")`.
+- **Step 6.1 (rescue logic):** Higher-order entries that land in the below-threshold stream (because a P2 has only 1 residue contact) are detected by `filter_higher_order()` (checks `interaction_type` values starting with `"higher_order_"`) on `df_below_noncov` (the covalent-excluded below-threshold pool — see §11i), filtered by `mglue_range`, and merged into `df_mglue` via `pd.concat(...).drop_duplicates(subset="pdb_id")`.
 
 ### 11b. Multiple bridging ligands in one entry
 An entry can have multiple `boundMoleculeId` instances, each bridging a different pair of proteins. Both `anchored_proteins_P1` and `recruited_proteins_P2` use composite keys `"{protein_entity}-{boundMoleculeId}"` to handle this; `bm_interaction_profile` is keyed directly by `bm_id` for the same reason. Never assume one entry = one bridging molecule.
@@ -430,11 +429,11 @@ The current definition uses `row_has_covalent_bond()` (Step 5.5, §7c), which ch
 Verified example: `5l6j` / `bm12` has a `"covalent"` interaction type recorded under `atom_atom`.
 
 ### 11j. Strong single-residue rescue (1-residue entries with high-confidence contacts)
-After covalent entries are routed to `df_mhook` (§11i), the remaining 1-residue-contact stream (`df_1res_noncov`) still contains genuine glues/PROTACs that bind through one residue via a strong, specific interaction rather than a covalent bond. `row_has_strong_single_residue_interaction()` flags any entry where a contacted entity shows at least one π-type interaction (`PI_ITYPES`, §10) or ≥ `MIN_STRONG_HBONDS` (2) hydrogen bonds (`HBOND_ITYPES`). Flagged entries are routed by molecular weight into `df_strong_glue_rescued` / `df_strong_protac_rescued` and merged into `df_mglue`/`df_protac`.
+After covalent entries are routed to `df_mhook` (§11i), the remaining below-threshold stream (`df_below_noncov`) still contains genuine glues/PROTACs that bind through one residue via a strong, specific interaction rather than a covalent bond. `row_has_strong_single_residue_interaction()` flags any entry where a contacted entity shows at least one π-type interaction (`PI_ITYPES`, §10) or ≥ `MIN_STRONG_HBONDS` (2) hydrogen bonds (`HBOND_ITYPES`). Flagged entries are routed by molecular weight into `df_strong_glue_rescued` / `df_strong_protac_rescued` and merged into `df_mglue`/`df_protac`.
 
 Verified examples: `8bu9` (`bm5`) and `8bum` (`bm8`), both ARG928/chain A, cation-π + donor-π. Both must land in `df_mglue` or `df_protac` (by weight), never `df_mhook`.
 
-1-residue entries that are neither covalent, higher-order, nor strongly interacting (`df_1res_excluded`) are left out of all three modality sets as low-confidence tangential contacts.
+Below-threshold entries that are neither covalent, higher-order, nor strongly interacting (`df_below_excluded`) are left out of all three modality sets as low-confidence tangential contacts.
 
 ### 11k. PISA-lite exposes no per-residue ASA/BSA tables (but interface residue positions are extracted)
 PDBe migrated PISA to "PISA-lite" (`/api/v2/pisa/interfaces/`). The legacy `/api/pisa/interfaces/` endpoint still resolves but now returns byte-identical PISA-lite data — there is no separate legacy schema anymore, and no per-residue **ASA/BSA/solvation-energy** values are surfaced as columns. Code or documentation referencing `asa_per_residue`, `bsa_per_residue`, `bsa_sum`, `solv_energy_sum`, or `n_matched_residues_total` describes a retired schema; these columns are not produced by the current pipeline. See §6 PISA table for the current (compact, dict-based) schema.
@@ -453,12 +452,12 @@ All paths relative to repo root. Files in `outputs/`:
 | File | Content | Produced by |
 |------|---------|-------------|
 | `df_final_all.csv` / `.pkl` | Master validated dataset | Step 5.6 |
-| `df_min2rescontact.csv` / `.pkl` | Min-2-residue subset | Step 6.1 |
-| `df_1rescontact.csv` | 1-residue-contact subset | Step 6.1 |
-| `df_min2rescontact_pdbfreqmax500.csv` | freq≤500, min2res | Step 6.1 |
-| `df_min2rescontact_pdbfreqmax60.csv` | freq≤60, min2res | Step 6.1 |
-| `df_1rescontact_pdbfreqmax500.csv` | freq≤500, 1res | Step 6.1 |
-| `df_1rescontact_pdbfreqmax60.csv` | freq≤60, 1res | Step 6.1 |
+| `df_min2rescontact.csv` / `.pkl` | Min-2-residue subset. File name is templated on `MIN_RESIDUE_CONTACTS` (`df_min{N}rescontact`); at the default `N=2` it is the canonical name the analysis notebooks load. | Step 6.1 |
+| `df_1rescontact.csv` | Below-threshold subset. Named `df_1rescontact` at the default `N=2`; `df_below{N}rescontact` at any other threshold. | Step 6.1 |
+| `df_min2rescontact_pdbfreqmax500.csv` | freq≤500, min2res (same name templating) | Step 6.1 |
+| `df_min2rescontact_pdbfreqmax60.csv` | freq≤60, min2res (same name templating) | Step 6.1 |
+| `df_1rescontact_pdbfreqmax500.csv` | freq≤500, below threshold | Step 6.1 |
+| `df_1rescontact_pdbfreqmax60.csv` | freq≤60, below threshold | Step 6.1 |
 | `df_mglue.csv` / `.pkl` | Molecular glues subset (broad) | Step 6.1 |
 | `df_mglue_ubipathway.csv` / `.pkl` | Molecular glue degraders (glues + UPS filter) | Step 6.1 |
 | `df_bivalent.csv` / `.pkl` | Bivalent molecules subset (broad; written from the in-memory `df_protac` variable / `protac_range` MW window, no degradation-aim claim — see §11h) | Step 6.1 |
@@ -558,7 +557,7 @@ row_has_covalent_bond(row)        # bool
 
 | Notebook | Loads from `outputs/` | Assumes these columns present |
 |----------|-----------------------|------------------------------|
-| `dataset_analysis.ipynb` | `df_final_all.pkl`, `df_min2rescontact.pkl`, `ubi_uniprot_accessions.pkl`, `df_mglue.pkl`, and the three `*_ubipathway.pkl` files. **Does not currently load `df_bivalent.pkl` or `df_mhook.pkl`** — those two `read_pickle` lines are commented out in the load cell (harmless; nothing downstream references the uncommented broad-set variables, but if re-enabled the path must be `df_bivalent.pkl`, not `df_protac.pkl`, for the broad set). | All Step 1–5 columns. P1/P2/`interaction_type` from Step 5.2. |
+| `dataset_analysis.ipynb` | `df_final_all.pkl`, `df_min2rescontact.pkl` (written by Step 6.1 at the default `MIN_RESIDUE_CONTACTS = 2`), `ubi_uniprot_accessions.pkl`, `df_mglue.pkl`, and the three `*_ubipathway.pkl` files. **Does not currently load `df_bivalent.pkl` or `df_mhook.pkl`** — those two `read_pickle` lines are commented out in the load cell (harmless; nothing downstream references the uncommented broad-set variables, but if re-enabled the path must be `df_bivalent.pkl`, not `df_protac.pkl`, for the broad set). | All Step 1–5 columns. P1/P2/`interaction_type` from Step 5.2. |
 | `small_molecule_compound_analysis.ipynb` | `df_final_all.pkl`, the three `*_ubipathway.pkl` files, all five `compound_*.pkl` lookup tables | `valid_ligand_entity_to_id`, `compound_fragment_names`; compound tables indexed by `ccd_code` or `fragment_name` |
 | `binding_site_analysis.ipynb` | The three `*_ubipathway.pkl` files (concatenated with a `modality` label into `df_ubi_labelled`); separately fetches or loads `df_final_with_pisa.pkl` for PISA columns (Section 5) and expands `pisa_data` into flat `pisa_ip_*` columns at load time — this flat-column convenience is local to this notebook, not a property of the saved file itself; optionally loads `df_final_with_conservation.pkl` for Section 7 | `residues_involvement`, `valid_entity_sequences`, `anchored_proteins_P1`, `recruited_proteins_P2`, `bm_interaction_profile`, `ubi_uniprots`/`other_uniprots` (Section 6 UPS/other grouping), `pisa_has_pp_contact`/`pisa_data` (Section 5, after the PISA merge), `avg_binding_conservation_per_entity` (Section 7, after the conservation merge); `avg_pp_conservation_per_entity`/`highly_conserved_pp_residues_per_entity` (Section 7.1 protein–protein interface conservation, joined on `pdb_id`+`entity_id`). **Does not use `bsa_sum`** — that column is retired; all interface-size references use `pisa_data["ip_area"]` / the locally expanded `pisa_ip_area`. Builds its per-site frame via `extract_site_descriptors` + `keep_only_bridging_sites` + `keep_low_frequency_sites` (§17); every per-site figure (e.g. Fig 4D) reads the cleaned frame. |
 | `ubiquitination_analysis.ipynb` | `df_mglue_ubipathway.pkl`, `df_protac_ubipathway.pkl`, `df_mhook_ubipathway.pkl`; **optionally** `df_final_with_pisa.pkl` for the protein–protein interface residues used in the Section 7 accessibility exclusion (falls back to protein–ligand residues only if absent) | `ubi_uniprots`, `other_uniprots`, `protein_entity_to_uniprot_primary_valid_int_only`, `valid_entity_sequences`; `pisa_data["ip_residues_by_entity"]` (from `df_final_with_pisa.pkl`, matched on `pdb_id`+`entity_id`). Reconstructs its per-site frame via `extract_site_descriptors` + `keep_only_bridging_sites` + `keep_low_frequency_sites` (§17); the Section 7 accessibility classification and Fig 7's `tgt_data` depend on the cleaned frame, and `residue_count` is `len(residues)` (§16 Gotcha 8). |
@@ -584,7 +583,7 @@ The analysis notebooks are written to read as *narrative + charts*, with the imp
 
 4. **`bm_interaction_profile` and `residues_involvement` use different residue numbering systems within their respective values** — `residues_involvement` labels are sequence-position-derived (`"99E"`), while `bm_interaction_profile["by_entity_residues"]` entries carry `author_residue_number` directly from the PDB author numbering. Don't assume these two numbers always agree for the same physical residue without checking.
 
-5. **`df_raw_min2res` (cell 38) ≠ `df_final_min2res` (cell 110+).** `df_raw_min2res` is the undecorated Step 4 output used only as a membership filter in Step 6; it has no Step 5 annotations. `df_final_min2res` is a row-subset of `df_final` and carries all annotations. Never use `df_raw_min2res` for analysis.
+5. **`df_final_minres` is a pruned frame, not a plain row-subset of `df_final`.** `filter_by_residue_contacts()` rewrites the bound-molecule- and entity-keyed dict columns, so a row in `df_final_minres` can have fewer bound molecules, fewer proteins and a different `interaction_type` label than the same `pdb_id` in `df_final`. Compare like with like: never join per-entity or per-`boundMoleculeId` values across the two frames. The companion `df_below_minres` is returned unmodified. (The old undecorated `df_raw_min2res` frame has been removed — see §17a.)
 
 6. **`ubi_uniprots` values are plain strings (not lists).** `protein_entity_to_uniprot_primary_valid_int_only` already unwrapped lists in Step 3.
 
@@ -646,6 +645,77 @@ In `binding_site_analysis.ipynb` the entry frame is `df_ubi_labelled` (already i
 ### 17d. Effect on manuscript numbers
 
 Only the per-site tick-label counts (`n` on Fig 4D / Fig 6B) and the site-size / accessibility distributions change. The funnel, mechanism, E3, and compound counts come from entry-level frames and are unaffected.
+
+---
+
+## 17a. `filter_by_residue_contacts()` — Residue-Contact Filtering
+
+Defined in the Step 6.1 parameter/function cell, alongside the other subsetting helpers.
+
+```python
+df_pass, df_below = filter_by_residue_contacts(df, min_residues, require_all_entities=False)
+```
+
+**What it does.** Splits `df` at a minimum residue-contact threshold and, for the passing
+rows, rewrites the *contents* of the bound-molecule- and entity-keyed dict columns so that
+every protein still represented contacts the bridging ligand with at least `min_residues`
+residues. It is a content-level filter, not a row mask.
+
+**Why no API call.** Step 4 runs one pass at `min_residues=1`, the broadest threshold and a
+strict superset of every stricter one. `residueCounts` records the residue count of each
+`"<entity_id> - <bmID>"` pair, so any higher threshold is a re-count of that column. The
+function reproduces the output of a real `check_binding_sites_get_info(min_residues=N)` pass
+exactly, for the Step 4 columns, at any `N`.
+
+**Retention rule.** A bound molecule is kept when **at least two** protein entities each
+contact it with ≥ `min_residues` residues. Entities below the threshold are *removed from the
+row's contents* but do not disqualify the bound molecule — this matches the original two-pass
+behaviour and preserves the higher-order rescue path in sub-step 3. Pass
+`require_all_entities=True` for the stricter reading, in which any sub-threshold contact
+discards the whole bound molecule.
+
+**Columns rewritten**, grouped by the rule applied (the groups are module-level tuples in the
+same cell, so a customised schema can be accommodated by editing them; absent columns are
+skipped):
+
+| Group | Columns |
+|---|---|
+| `PAIR_KEYED_COLUMNS` — `{"<entity> - <bm>": ...}` | `residues_involvement`, `residueCounts`, `avg_binding_conservation_per_entity`, `max_binding_conservation_per_entity`, `highly_conserved_binding_residues_per_entity`, `detailed_conservation_data` |
+| `BM_KEYED_COLUMNS` — `{"<bm>": ...}` | `boundMoleculeIds_filtered`, `bm_interaction_profile` |
+| `ENTITY_KEYED_COLUMNS` — `{"<entity>": ...}` | `valid_entity_sequences`, `protein_entity_to_chains_valid_int_only`, `protein_entity_to_uniprot_valid_int_only`, `protein_entity_to_uniprot_primary_valid_int_only`, `protein_entity_to_weight_valid_int_only`, `ubi_uniprots`, `other_uniprots`, and the four `*_pp_conservation*` columns |
+| `ENTITY_TO_BM_COLUMNS` — `{"<entity>": [bm, ...]}` | `valid_interacting_protein_entity_to_bm`, `entities_with_conservation` |
+| `CCD_KEYED_COLUMNS` — `{"<ccd>": ...}` | `frequency_in_pdb`, `valid_ligand_id_to_weight` |
+| `LIGAND_ENTITY_KEYED_COLUMNS` — `{"<ligand_entity>": ccd}` | `valid_shared_ligands`, `valid_ligand_entity_to_id` |
+
+Handled by dedicated rules rather than a group:
+
+- `anchored_proteins_P1` / `recruited_proteins_P2` — filtered on the stored `boundMoleculeId`
+  and `protein_entity` fields, so the `"<entity>-<bm>"` key format is never parsed. **P1 is
+  always retained** whenever its bound molecule survives, because P1 is the highest-count
+  entity and at least two entities clear the threshold.
+- `interaction_type` — **recomputed**, not filtered. Dropping a sub-threshold protein can turn
+  a `higher_order_4body` complex back into a `ternary_3body` one; leaving the Step 5.2 label in
+  place would make it stale.
+- `bm_interaction_profile` — inner `by_entity` and `by_entity_residues` maps are restricted to
+  surviving entities; scalars such as `water_contact_count` are untouched.
+- `pisa_data["ip_residues_by_entity"]` — restricted to surviving entities; all other
+  `pisa_data` fields are untouched.
+- `interacting_protein_entities` (pairs are kept only when both entities survive),
+  `interacting_protein_entities_all`, `primary_uniprot_accessions_valid_int_only_list`
+  (rebuilt from the pruned primary-accession map) and `uniprot_names_valid_int_only`.
+
+**Deliberately untouched:** `boundMoleculeIds_all`, `interacting_protein_entity_to_bm`,
+`valid_shared_ligands_first_filter`, `ligand_entity_to_id`, `ligand_id_to_weight`,
+`annotated_ligand_of_interest` and every `*_all` column — these are immutable provenance
+references.
+
+**`df_below` is returned unmodified.** Sub-step 3's rescue paths read its original
+annotations, in particular the pre-filter `interaction_type` used by `filter_higher_order()`.
+
+**Customising the threshold.** `MIN_RESIDUE_CONTACTS` at the top of the Step 6.1 cell drives
+the split and the output file names (`df_min{N}rescontact*`). At the default `N=2` the names
+are exactly those the analysis notebooks load; at any other value the notebook writes
+differently-named files and the downstream notebooks must be pointed at them.
 
 ---
 
@@ -773,7 +843,7 @@ Layer 1 — deterministic pure-logic functions in `scripts/`:
 - `cm`, `modality_key`, `_lighten`
 
 Layer 2 — notebook filtering/validation logic, extracted to `scripts/notebook_helpers.py`:
-- `filter_by_weight`, `filter_by_ligand_frequency`, `filter_by_uniprot_set`, `filter_min_residues`, `is_higher_order_row`, `filter_higher_order`, `row_has_strong_single_residue_interaction`, `covalent_bm_ids`, `row_has_covalent_bond`
+- `filter_by_weight`, `filter_by_ligand_frequency`, `filter_by_uniprot_set`, `filter_by_residue_contacts`, `surviving_contacts`, `is_higher_order_row`, `filter_higher_order`, `row_has_strong_single_residue_interaction`, `covalent_bm_ids`, `row_has_covalent_bond`
 - Boundary conditions at MW cutoffs (200/700/1700 Da) and residue-count thresholds
 
 ### What is NOT tested (deliberate)

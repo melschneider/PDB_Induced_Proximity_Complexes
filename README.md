@@ -134,9 +134,14 @@ three layers:
    `tests/test_conservation.py`, `tests/test_plot_style.py`).
 2. **Layer 2 — notebook-scoped helpers** (`tests/test_notebook_helpers.py`):
    the filtering and validation logic that lives inside notebook cells
-   (`filter_by_weight`, `row_has_covalent_bond`, `filter_higher_order`,
-   `row_has_strong_single_residue_interaction`, etc.) has been extracted into
-   the importable `scripts/notebook_helpers.py` with identical behaviour.
+   (`filter_by_residue_contacts`, `filter_by_weight`, `row_has_covalent_bond`,
+   `filter_higher_order`, `row_has_strong_single_residue_interaction`, etc.) has
+   been extracted into the importable `scripts/notebook_helpers.py` with
+   identical behaviour. `filter_by_residue_contacts` carries the heaviest test
+   weight: its results are checked against an independent implementation of the
+   PDBe bridging rule over randomised contact topologies, and a structural
+   invariant asserts that no pruned row still references a protein entity or
+   bound molecule that was filtered out.
 3. **Layer 3 — integration smoke test** (optional): a single test that executes
    the main notebook end-to-end with mocked network responses; currently
    omitted to keep the suite minimal, and can be added later if needed.
@@ -150,7 +155,7 @@ running the pipeline notebooks themselves.
 uv run pytest tests/ -v --tb=short
 ```
 
-The suite currently contains **115 tests** and runs in under a second.
+The suite currently contains **142 tests** and runs in a few seconds.
 
 ## Dependencies
 
@@ -184,7 +189,7 @@ The `PDB_induced_proximity_ternary_complexes` notebook is the primary execution 
 | 1 | **PDB search & metadata retrieval:** Advanced PDB API queries to identify candidate ternary complex structures. |
 | 2 | **Coarse complex filtering:** First round of inexpensive, metadata-only filtering to narrow down candidate ternary complex structures. |
 | 3 | **Entity and ligand mapping:** Extract protein and ligand entity dictionaries, weights, chain assignments, and UniProt mappings. |
-| 4 | **Interface validation:** Confirm that bridging ligands genuinely contact ≥ 2 distinct interacting protein entities using PDBe bound-molecule data. |
+| 4 | **Interface validation:** Confirm that bridging ligands genuinely contact ≥ 2 distinct interacting protein entities using PDBe bound-molecule data. A single API pass at `min_residues=1`; stricter residue-contact thresholds are applied later, in Step 6.1, without re-querying. |
 | 5 | **Biological annotation:** UniProt-based UPS (ubiquitination pathway) classification; P1/P2 role assignment; E3 ligase / target identification. |
 | 5.1–5.4 | **Enrichment annotation:** Frequency in PDB, compound role assignment, UniProt name lookup, UPS accession classification. |
 | 5.5 | **Bound-molecule interaction retrieval.** Queries the PDBe bound-molecule-interactions endpoint for every bridging ligand instance, storing per-entity interaction type counts (H-bonds, hydrophobics, π-contacts, van der Waals, ionic, covalent) and per-residue detail in `bm_interaction_profile`. Covalent protein–ligand bonds — the defining feature of molecular hooks — are detected here. |
@@ -192,7 +197,7 @@ The `PDB_induced_proximity_ternary_complexes` notebook is the primary execution 
 | 5.6b | **Ligand chemical class annotation.** ClassyFire structural taxonomy (by InChIKey, already present in `compound_summary`) plus PDBe's curated cofactor list (single unparameterised API call, 27 CoFactor-database classes) plus `compound_type`, producing `compound_ligand_class`: an orthogonal, chemistry-based annotation (cofactor / lipid / saccharide / other) alongside the `frequency_in_pdb` popularity heuristic used for modality assignment. Annotates, does not filter — a lipid or cofactor label is not a "not a real ligand" verdict. |
 | 5.7 | **PISA protein–protein interface retrieval.** Fetches polymer–polymer interface data from the PISA-lite API. Interfaces are classified using UPS-membership annotation (`ubi_uniprots`/`other_uniprots`) as the primary role resolver, correctly handling multi-subunit E3s and 4-body complexes. Stores all numeric metrics in a compact `pisa_data` dict column plus four scalar discriminators: `pisa_fetch_status`, `pisa_has_pp_contact`, `pisa_interface_significant`, `pisa_mechanism_call`. Also records the protein–protein interface residues per entity (`pisa_data["ip_residues_by_entity"]`) for use by Step 5.8. |
 | 5.8 | **Evolutionary conservation:** Per-residue conservation scores via PDBe at two binding surfaces: the protein–ligand binding-site residues, and — when Step 5.7 has been run — the protein–protein interface residues (a second conservation layer scored from the same cached per-entity data, at no extra API cost). |
-| 6 | **Dataset subsetting.** Molecular hooks defined by the covalent protein–ligand bond flag (from Step 5.5). Single-residue entries are rescued into glues/PROTACs when they carry strong π-interactions or ≥ 2 H-bonds, or are higher-order (4-body+) complexes. Produces `df_mglue`, `df_bivalent`, `df_mhook` and UPS-filtered subsets (`df_mglue_ubipathway`, `df_protac_ubipathway`, `df_mhook_ubipathway`). |
+| 6 | **Dataset subsetting.** Splits the dataset at a configurable residue-contact threshold (`MIN_RESIDUE_CONTACTS`, default 2) via `filter_by_residue_contacts()`, which prunes each row's contents as well as filtering rows. Molecular hooks defined by the covalent protein–ligand bond flag (from Step 5.5). Below-threshold entries are rescued into glues/PROTACs when they carry strong π-interactions or ≥ 2 H-bonds, or are higher-order (4-body+) complexes. Produces `df_mglue`, `df_bivalent`, `df_mhook` and UPS-filtered subsets (`df_mglue_ubipathway`, `df_protac_ubipathway`, `df_mhook_ubipathway`). |
 
 
 ### Step 5.6: Small Molecule Compound Annotation (detail)
@@ -237,6 +242,37 @@ order) plus the underlying booleans and raw ClassyFire/cofactor-class fields. Th
 **annotation, not a filter** — see `assumptions.md` §19 for why, and the diagnostic
 (`dataset_analysis.ipynb`) that motivated building it.
 
+### Step 6.1: Residue-Contact Filtering (detail)
+
+The residue-contact split in Step 6.1 is performed by `filter_by_residue_contacts()`, a
+**content-level** filter rather than a row mask:
+
+```python
+MIN_RESIDUE_CONTACTS = 2   # top of the Step 6.1 cell; 3, 4, ... for stricter datasets
+
+df_final_minres, df_below_minres = filter_by_residue_contacts(df_final, MIN_RESIDUE_CONTACTS)
+```
+
+Every protein still represented in a `df_final_minres` row contacts the bridging ligand with
+at least `MIN_RESIDUE_CONTACTS` residues. Proteins and bound molecules below the threshold are
+removed from the row's contents as well — from `residueCounts`, `residues_involvement`, the
+P1/P2 dicts, `bm_interaction_profile`, the conservation and PISA per-entity maps and the
+entity/ligand lookup tables — and `interaction_type` is recomputed, since dropping a
+sub-threshold protein can turn a 4-body complex back into a classic 3-body one. Immutable
+provenance columns (`boundMoleculeIds_all`, `valid_shared_ligands_first_filter` and the other
+`*_all` columns) are left untouched.
+
+**No API calls are made at any threshold.** Step 4 queries PDBe once, at `min_residues=1` —
+the broadest setting and a strict superset of every stricter one — and `residueCounts` already
+records the residue count of each (protein entity, bound molecule) pair, so a higher threshold
+is a re-count of that column.
+
+Set `MIN_RESIDUE_CONTACTS = 3` and the same cell produces the equivalent 3-residue dataset,
+written to `df_min3rescontact.csv`/`.pkl`. At the default value of 2 the output file names are
+the canonical ones the analysis notebooks load. Pass `require_all_entities=True` for the
+stricter reading in which *any* sub-threshold contact discards the whole bound molecule,
+rather than only removing that protein from the row. See `assumptions.md` §17a.
+
 ### Key Features
 
 - **Automated PDB mining:** systematic, reproducible identification of ternary complex candidates
@@ -244,12 +280,13 @@ order) plus the underlying booleans and raw ClassyFire/cofactor-class fields. Th
 - **Rich biological annotation:** UPS classification, P1/P2 role assignment, E3/target identification
 - **Pre-computed small molecule descriptors:** physicochemical properties, interaction fingerprints, scaffold/fragment decomposition, similarity, and cross-database links; no local cheminformatics installation required
 - **Analysis-ready outputs:** `df_final_all` and modality subsets load directly into all downstream analysis notebooks
+- **Customisable strictness:** the minimum residue-contact threshold is a single parameter; stricter datasets are re-derived locally, with no repeated API calls
 
 ### Modality Definitions
 
 | Subset | MW | Definition |
 |--------|----|------------|
-| `df_mglue` / `df_mglue_ubipathway` | 200–700 Da | Small-molecule glues with ≥ 2 residue contacts per protein, or single-residue contacts with strong π/H-bond interactions, or higher-order (4-body+) complexes. |
+| `df_mglue` / `df_mglue_ubipathway` | 200–700 Da | Small-molecule glues meeting `MIN_RESIDUE_CONTACTS` (default ≥ 2) residue contacts per protein, or below-threshold contacts with strong π/H-bond interactions, or higher-order (4-body+) complexes. |
 | `df_bivalent` / `df_protac_ubipathway` | 700–1700 Da | Bifunctional degraders; same contact criteria as glues. |
 | `df_mhook` / `df_mhook_ubipathway` | 200–1700 Da | Covalent glues/hooks, defined by a covalent protein–ligand bond flag in `bm_interaction_profile`. |
 
@@ -346,14 +383,6 @@ Helper/plotting-function cells are collapsed by default (click to expand) so the
 | 12 | Evidence Quality of Accessible Sites | Evidence tier distribution and cross-database confirmation rate for accessible sites; breakdown by modality and by recruiting E3 (accessible sites are on the targets, grouped by the E3 that recruits them — not sites on the E3s); per-target quality scatters on three axes — best PSP score, best combined cross-database tier, and best UniProt confidence |
 | 13 | Accessible Ubi Sites Table | Full per-target listing of accessible sites with position, evidence tier, cross-database support, PSP sequence context, and E3 context; exported to `outputs/accessible_ubi_sites.csv` |
 | 14 | 3D Exclusion Zone Validation (Optional) | Downloads mmCIF coordinates and computes Cα distances for near-interface sites to validate the sequence-based exclusion buffer; flags potential over- or under-exclusions |
-
----
-
-## Notebook: `custom_subsetting_examples`
-
-**Objective:** Demonstrate flexible subsetting and filtering of the database for specific research designs.
-
-**How:** Recipe-style examples for filtering by UniProt identity, ligand CCD code, resolution threshold, experimental method, fragment presence, or E3 ligase identity. Designed to be adapted directly into new analyses.
 
 ---
 
