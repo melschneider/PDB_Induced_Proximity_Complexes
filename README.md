@@ -122,6 +122,15 @@ papermill notebooks/PDB_induced_proximity_ternary_complexes.ipynb \
 jupyter nbconvert --to html outputs/PDB_induced_proximity_ternary_complexes.executed.ipynb
 ```
 
+**Troubleshooting: the kernel connection drops during Step 5.7 / 5.8**  
+
+These are the longest-running cells in the notebook, and an idle JupyterLab websocket can time out before they finish — the error looks like a crash but the kernel is usually still computing. Launching with a keepalive avoids it:
+```bash
+jupyter lab --ServerApp.tornado_settings="{'websocket_ping_interval': 30}"
+```
+Confirmed on WSL2; the kernel itself was never the problem.
+
+
 ## Testing
 
 The project ships a small, focused unit test suite (`pytest`) that targets the
