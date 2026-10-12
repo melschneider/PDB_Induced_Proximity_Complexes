@@ -8,6 +8,7 @@ import ast
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import logging
 from requests.adapters import HTTPAdapter
+from collections import OrderedDict
 from threading import Lock, Semaphore
 
 
@@ -29,21 +30,40 @@ class PDBConservationRetriever:
         Raw responses are discarded as soon as the score map is extracted.
       - There is no separate prefetch pass. The per-row ThreadPool fetches
         on demand and the (thread-safe) cache deduplicates shared entities.
+      - The cache is a BOUNDED LRU. Cache keys are (pdb_id, entity_id) and
+        pdb_id is the primary key of the frame, so an entry is only ever reused
+        within the row that created it — by the protein–protein layer reusing
+        the protein–ligand layer's score map for the same entity. Retaining
+        entries beyond that window buys nothing and costs ~30 kB per entity
+        (a dict of boxed ints and floats, one per residue), which across a
+        full run is hundreds of MB of pure growth. `cache_size` only has to
+        cover the rows in flight at once.
     """
 
-    def __init__(self, max_workers: int = 8, delay: float = 0.06):
+    def __init__(self, max_workers: int = 5, delay: float = 0.06,
+                 cache_size: Optional[int] = None):
         """
         Args:
             max_workers: Maximum number of concurrent API requests.
             delay: Minimum spacing (seconds) between request starts.
+            cache_size: Maximum number of (pdb, entity) score maps held at once.
+                Defaults to 32x max_workers -- far more than the rows in flight,
+                so eviction never costs a refetch in practice, while still being
+                a constant (~5 MB) rather than growing with the dataset. Pass
+                None for the default; pass 0 to disable the cache entirely (the
+                protein-protein layer then re-fetches each score map).
         """
         self.base_url = "https://www.ebi.ac.uk/pdbe/api/v2/pdb/sequence_conservation"
         self.max_workers = max_workers
         self.delay = delay
 
-        # Cache now holds compact score maps, not raw JSON.
-        self._cache: Dict[str, Optional[Dict[int, float]]] = {}
+        # Bounded LRU of compact score maps (not raw JSON). See the class
+        # docstring for why this does not need to grow with the dataset.
+        self.cache_size = (32 * max_workers) if cache_size is None else int(cache_size)
+        self._cache: "OrderedDict[str, Optional[Dict[int, float]]]" = OrderedDict()
         self._cache_lock = Lock()
+        self._cache_hits = 0
+        self._cache_misses = 0
 
         self._rate_semaphore = Semaphore(max_workers)
         self._last_request_time = 0.0
@@ -161,7 +181,10 @@ class PDBConservationRetriever:
 
         with self._cache_lock:
             if cache_key in self._cache:
+                self._cache.move_to_end(cache_key)   # mark as recently used
+                self._cache_hits += 1
                 return self._cache[cache_key]
+            self._cache_misses += 1
 
         url = f"{self.base_url}/{pdb_id.lower()}/{entity_id}"
         score_map: Optional[Dict[int, float]] = None
@@ -185,18 +208,28 @@ class PDBConservationRetriever:
             logger.error(f"Request failed for {pdb_id}:{entity_id}. Error: {e}")
             score_map = None
 
-        with self._cache_lock:
-            self._cache[cache_key] = score_map
+        if self.cache_size > 0:
+            with self._cache_lock:
+                self._cache[cache_key] = score_map
+                self._cache.move_to_end(cache_key)
+                while len(self._cache) > self.cache_size:
+                    self._cache.popitem(last=False)   # evict least recently used
         return score_map
 
     def calculate_binding_site_conservation(self, score_map: Optional[Dict[int, float]],
-                                            binding_residues: List[str]) -> Dict:
+                                            binding_residues: List[str],
+                                            keep_scores: bool = True) -> Dict:
         """
         Compute conservation statistics for binding-site residues given a
         compact {position: score} map.
+
+        `keep_scores=False` omits the per-residue score list, keeping only the
+        four summary statistics. The list is the single largest contributor to
+        detailed_conservation_data and is debug detail; see
+        enrich_dataframe_with_conservation(keep_residue_detail=...).
         """
         empty = {
-            'binding_site_conservation_scores': [],
+            'binding_site_conservation_scores': [] if keep_scores else None,
             'avg_binding_site_conservation': None,
             'max_binding_site_conservation': None,
             'min_binding_site_conservation': None,
@@ -216,7 +249,7 @@ class PDBConservationRetriever:
 
         avg_score = sum(binding_scores) / len(binding_scores)
         return {
-            'binding_site_conservation_scores': binding_scores,
+            'binding_site_conservation_scores': binding_scores if keep_scores else None,
             'avg_binding_site_conservation': round(avg_score, 3),
             'max_binding_site_conservation': max(binding_scores),
             'min_binding_site_conservation': min(binding_scores),
@@ -226,11 +259,17 @@ class PDBConservationRetriever:
     # ---------------------------
     # Row processing
     # ---------------------------
-    def process_single_entry(self, row_data: Tuple) -> Dict:
+    def process_single_entry(self, row_data: Tuple,
+                            keep_residue_detail: bool = True) -> Dict:
         """
         Process a single row.
         row_data: (index, pdb_id, valid_entities_str, residues_involvement_val,
                    pp_residues_by_entity)
+
+        `keep_residue_detail=False` drops the per-residue score lists and the
+        copies of the residue labels (which already live in residues_involvement
+        and pisa_data["ip_residues_by_entity"]) from the returned detail dicts,
+        keeping the summary statistics.
 
         `pp_residues_by_entity` is an optional {entity_id: [label_seq_id, ...]}
         mapping of protein–protein interface residues (from the PISA step, Step
@@ -275,15 +314,18 @@ class PDBConservationRetriever:
                 result['entities_processed'].setdefault(entity_id, set()).add(bound_mol_id)
 
                 binding_conservation = self.calculate_binding_site_conservation(
-                    score_map, binding_residues
+                    score_map, binding_residues, keep_scores=keep_residue_detail
                 )
 
-                result['binding_site_conservation'][f"{entity_id} - {bound_mol_id}"] = {
+                detail = {
                     'entity_id': entity_id,
                     'bound_molecule_id': bound_mol_id,
-                    'binding_residues': binding_residues,
                     'conservation_stats': binding_conservation,
                 }
+                if keep_residue_detail:
+                    # Duplicate of residues_involvement; only stored on request.
+                    detail['binding_residues'] = binding_residues
+                result['binding_site_conservation'][f"{entity_id} - {bound_mol_id}"] = detail
 
         # ── Layer 2: protein–protein interface conservation (optional) ──────
         # Reuses the cached score map per (pdb, entity); no additional requests.
@@ -304,14 +346,17 @@ class PDBConservationRetriever:
                 result['entities_processed'].setdefault(entity_id, set())
 
                 pp_conservation = self.calculate_binding_site_conservation(
-                    score_map, pp_residue_labels
+                    score_map, pp_residue_labels, keep_scores=keep_residue_detail
                 )
 
-                result['pp_conservation'][entity_id] = {
+                pp_detail = {
                     'entity_id': entity_id,
-                    'interface_residues': pp_residues,
                     'conservation_stats': pp_conservation,
                 }
+                if keep_residue_detail:
+                    # Duplicate of pisa_data["ip_residues_by_entity"].
+                    pp_detail['interface_residues'] = pp_residues
+                result['pp_conservation'][entity_id] = pp_detail
 
         result['entities_processed'] = {
             ent: sorted(list(bms)) for ent, bms in result['entities_processed'].items()
@@ -323,7 +368,9 @@ class PDBConservationRetriever:
     # ---------------------------
     def enrich_dataframe_with_conservation(self, df: pd.DataFrame,
                                            progress_every: int = 1000,
-                                           pisa_residues: Optional[Dict[str, Any]] = None
+                                           pisa_residues: Optional[Dict[str, Any]] = None,
+                                           keep_residue_detail: bool = False,
+                                           copy: bool = True,
                                            ) -> pd.DataFrame:
         """
         Enrich the input dataframe with conservation columns.
@@ -356,6 +403,21 @@ class PDBConservationRetriever:
             columns are present but empty. Keyed by ``pdb_id`` so it can be built
             from the separate ``df_final_with_pisa`` output without carrying any
             PISA columns into ``df_final_with_conservation``.
+        keep_residue_detail
+            Store the per-residue conservation score lists, and the copies of the
+            residue labels, inside ``detailed_conservation_data`` and
+            ``detailed_pp_conservation_data``. These are the largest contributors
+            to those two columns and are redundant: the residue labels already
+            live in ``residues_involvement`` and ``pisa_data["ip_residues_by_
+            entity"]``, and the per-residue scores are debug detail that the
+            analysis notebooks do not read. Default False keeps the structure of
+            both columns and all summary statistics, with
+            ``binding_site_conservation_scores`` set to None and the residue-label
+            copies omitted. Set True to restore the previous full payload.
+        copy
+            Copy the frame before adding the ten columns (default True). Pass
+            False on large frames to add them in place and avoid duplicating a
+            frame that is already the largest object in the session.
         """
         pp_enabled = bool(pisa_residues)
         pisa_residues = pisa_residues or {}
@@ -365,17 +427,23 @@ class PDBConservationRetriever:
             f"protein–protein layer: {'on' if pp_enabled else 'off'})..."
         )
 
+        # zip over the four needed columns rather than iterrows(): on a wide
+        # object-dtype frame iterrows() materialises a Series per row, which is
+        # slow and allocates heavily for no benefit here.
         row_data = [
-            (idx, row['pdb_id'], row['valid_entity_sequences'], row['residues_involvement'],
-             pisa_residues.get(row['pdb_id'], {}) if pp_enabled else {})
-            for idx, row in df.iterrows()
+            (idx, pdb, seqs, involvement,
+             pisa_residues.get(pdb, {}) if pp_enabled else {})
+            for idx, pdb, seqs, involvement in zip(
+                df.index, df['pdb_id'], df['valid_entity_sequences'],
+                df['residues_involvement'],
+            )
         ]
 
         records: Dict[Any, Dict] = {}
         done = 0
         with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
             future_to_idx = {
-                executor.submit(self.process_single_entry, data): data[0]
+                executor.submit(self.process_single_entry, data, keep_residue_detail): data[0]
                 for data in row_data
             }
             for future in as_completed(future_to_idx):
@@ -383,6 +451,9 @@ class PDBConservationRetriever:
                 try:
                     r = future.result()
                     records[r['index']] = r
+                    # A completed Future holds on to its result; drop it so the
+                    # detail dicts are referenced once (by `records`), not twice.
+                    del future_to_idx[future]
                 except Exception as e:
                     logger.error(f"Error processing entry index={idx}: {e}")
                     # Keep a placeholder so column assembly never KeyErrors.
@@ -395,9 +466,11 @@ class PDBConservationRetriever:
                 done += 1
                 if progress_every and done % progress_every == 0:
                     logger.info(f"  ...processed {done}/{len(row_data)} entries "
-                                f"(cache size: {len(self._cache)})")
+                                f"(cache {len(self._cache)}/{self.cache_size}, "
+                                f"hits {self._cache_hits})")
 
-        df_enriched = df.copy()
+        del row_data
+        df_enriched = df.copy() if copy else df
 
         avail_col, ent_col, avg_col, max_col, high_col, detail_col = [], [], [], [], [], []
         pp_avg_col, pp_max_col, pp_high_col, pp_detail_col = [], [], [], []
@@ -433,6 +506,8 @@ class PDBConservationRetriever:
         df_enriched['max_pp_conservation_per_entity'] = pp_max_col
         df_enriched['highly_conserved_pp_residues_per_entity'] = pp_high_col
         df_enriched['detailed_pp_conservation_data'] = pp_detail_col
+
+        del records
 
         # ── Coverage audit ──
         _non_null = lambda d: sum(v is not None for v in d.values()) if isinstance(d, dict) else 0
