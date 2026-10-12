@@ -88,6 +88,7 @@ per-residue ASA/BSA tables are intentionally not surfaced as columns.)
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import time
@@ -119,6 +120,7 @@ STATUS_OK           = "ok"            # interface(s) found and classified
 STATUS_NO_INTERFACE = "no_interface"  # fetched fine, but no P1-P2 interface
 STATUS_NOT_FOUND    = "not_found"     # 404 — PISA has no data for this assembly
 STATUS_ERROR        = "error"         # network / parse error
+STATUS_TOO_LARGE    = "too_large"     # response exceeded max_response_mb
 STATUS_PENDING      = "pending"       # not yet processed
 
 # Interface classification categories.
@@ -627,31 +629,59 @@ def _fetch_one(
     Returns (status, raw_json).  `delay` is a small courtesy pause applied
     before the request (per worker thread) to smooth burst load.
 
-    The response is closed promptly after the body is parsed so its socket
-    buffers are released without waiting for garbage collection.  If
-    `max_response_mb` is set and the server reports a larger Content-Length,
-    the body is skipped (status "error") so that a single pathologically large
-    structure cannot exhaust memory.
+    SIZE CAP
+    --------
+    A few assemblies (large cryo-EM complexes, where assembly 1 may be a whole
+    ribosome or proteasome) return PISA responses orders of magnitude bigger
+    than a typical two-protein structure.  Parsing one of those costs roughly
+    3x its decompressed size in transient memory, and several workers can be
+    parsing at once, so an unbounded parse is the dominant OOM risk in this
+    module.
+
+    `max_response_mb` is therefore enforced on the DECOMPRESSED bytes as they
+    arrive: the body is streamed in chunks and abandoned the moment the running
+    total exceeds the cap, so the peak is bounded by the cap itself rather than
+    by whatever the server decides to send.  Content-Length is deliberately NOT
+    used for this: responses are gzip-encoded, so that header reports the
+    COMPRESSED size (10-20x smaller for JSON), and it is absent entirely when
+    the server uses chunked transfer encoding.
+
+    Oversized structures get status "too_large" rather than "error" so they can
+    be told apart from genuine failures and, if needed, re-run on their own.
     """
     url = PISA_INTERFACES_URL.format(pdb_id.lower(), assembly_id)
+    limit = int(max_response_mb * 1024 * 1024) if max_response_mb is not None else None
     resp = None
     try:
         if delay:
             time.sleep(delay)
-        # stream=True so we can inspect headers before pulling the whole body.
+        # stream=True so the body is pulled in chunks we can count and abort on.
         resp = session.get(url, timeout=60, stream=True)
         if resp.status_code == 404:
             return STATUS_NOT_FOUND, None
         resp.raise_for_status()
-        if max_response_mb is not None:
-            clen = resp.headers.get("Content-Length")
-            if clen and int(clen) > max_response_mb * 1024 * 1024:
+
+        chunks: list[bytes] = []
+        total = 0
+        # iter_content yields DECOMPRESSED bytes, which is what we need to cap.
+        for chunk in resp.iter_content(chunk_size=1 << 20):
+            if not chunk:
+                continue
+            total += len(chunk)
+            if limit is not None and total > limit:
                 logger.warning(
-                    "Skipping %s/%s: response %.1f MB exceeds max_response_mb=%.0f",
-                    pdb_id, assembly_id, int(clen) / 1024 / 1024, max_response_mb,
+                    "Skipping %s/%s: response exceeds max_response_mb=%.0f "
+                    "(aborted after %.1f MB)",
+                    pdb_id, assembly_id, max_response_mb, total / 1024 / 1024,
                 )
-                return STATUS_ERROR, None
-        return STATUS_OK, resp.json()
+                return STATUS_TOO_LARGE, None
+            chunks.append(chunk)
+
+        body = b"".join(chunks)
+        chunks.clear()          # release the chunk list before parsing
+        raw = json.loads(body)
+        del body
+        return STATUS_OK, raw
     except Exception as exc:  # noqa: BLE001
         logger.warning("PISA fetch failed for %s/%s: %s", pdb_id, assembly_id, exc)
         return STATUS_ERROR, None
@@ -687,7 +717,7 @@ def fetch_pisa_interfaces(
     session: requests.Session | None = None,
     delay: float = 0.05,
     max_workers: int = 5,
-    max_response_mb: float | None = 250.0,
+    max_response_mb: float | None = 25.0,
     copy: bool = True,
 ) -> pd.DataFrame:
     """Add PISA induced-proximity interface columns to `df` (one row per PDB).
@@ -703,6 +733,13 @@ def fetch_pisa_interfaces(
     Raw PISA payloads are large — every interface lists per-atom bond arrays we
     do not keep — so this is the difference between a few MB and many GB on
     large datasets.
+
+    The dominant risk is a single oversized response: assembly 1 of a large
+    cryo-EM entry can be a whole ribosome or proteasome, whose PISA record is
+    orders of magnitude bigger than a two-protein structure, and parsing JSON
+    costs about 3x the decompressed text in transient memory.  `max_response_mb`
+    caps that by counting decompressed bytes as they stream in (see _fetch_one),
+    so a pathological structure is abandoned instead of being parsed.
 
     If memory is still tight:
       * lower `max_workers` (fewer responses held at once),
@@ -734,8 +771,12 @@ def fetch_pisa_interfaces(
         Concurrent requests.  Keep <= 5 to stay gentle on the EBI API and to
         cap peak memory (this is the main memory knob).
     max_response_mb
-        Skip any single response larger than this (default 250 MB) so one
-        outlier structure cannot exhaust RAM.  Set None to disable.
+        Hard cap on the DECOMPRESSED size of a single response (default 25 MB).
+        The body is streamed and abandoned the moment it exceeds the cap, so one
+        outlier structure cannot exhaust RAM; those entries get status
+        "too_large".  Peak memory is therefore bounded by roughly
+        `max_workers * 3 * max_response_mb` during parsing.  Set None to disable
+        (not recommended on datasets containing large cryo-EM assemblies).
     copy
         Return a new DataFrame (True) or mutate in place (False).
 
@@ -743,7 +784,7 @@ def fetch_pisa_interfaces(
     -------------
     Discriminator
         pisa_has_pp_contact      bool   — True ⇒ direct P1-P2 contact; False ⇒ no contact
-        pisa_status              str    — ok / no_interface / not_found / error
+        pisa_status              str    — ok / no_interface / not_found / too_large / error
 
     Induced-proximity interface (representative = largest UPS–target interface)
         pisa_ip_area             float  — interface area (Å²)
@@ -789,6 +830,10 @@ def fetch_pisa_interfaces(
         e2r = entity_role_resolver(row) if entity_role_resolver else None
         pdb_context[pdb] = (e2c, e2r)
 
+    # Row order, read once, so the column-attachment step below does not have to
+    # walk the (wide, object-dtype) frame a second time.
+    row_keys = [str(p).lower() for p in out[pdb_col]]
+
     # --- 2. Worker: fetch → summarise → DISCARD raw JSON -------------------
     def _work(pdb: str) -> tuple[str, dict[str, Any]]:
         e2c, e2r = pdb_context[pdb]
@@ -806,21 +851,26 @@ def fetch_pisa_interfaces(
     results: dict[str, dict[str, Any]] = {}
     total = len(pdb_context)
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        futures = [pool.submit(_work, pdb) for pdb in pdb_context]
+        futures = {pool.submit(_work, pdb): pdb for pdb in pdb_context}
+        # Discard each Future as soon as it is consumed.  A completed Future
+        # keeps a reference to its result, so holding all of them would pin
+        # every summary (including ip_residues_by_entity) for the whole run.
         for i, fut in enumerate(as_completed(futures), 1):
             pdb, summary = fut.result()
             results[pdb] = summary
+            del futures[fut]
             if i % 50 == 0:
                 logger.info("Processed %d/%d structures…", i, total)
 
     # --- 4. Attach columns, aligned to rows --------------------------------
     records = [
-        results.get(str(row[pdb_col]).lower(), _empty_summary(STATUS_PENDING))
-        for _, row in out.iterrows()
+        results.get(pdb, _empty_summary(STATUS_PENDING)) for pdb in row_keys
     ]
     metrics_df = pd.DataFrame(records, index=out.index)
-    for col in metrics_df.columns:
-        out[col] = metrics_df[col]
+    # One assignment rather than a per-column loop: repeatedly inserting single
+    # columns into a wide object-dtype frame re-fragments its block manager.
+    out[list(metrics_df.columns)] = metrics_df
+    del records, metrics_df, results
 
     _log_summary(out)
     return out
@@ -846,6 +896,7 @@ def classify_mechanism(
     *,
     min_area: float = 200.0,
     max_p_value: float = 0.5,
+    copy: bool = True,
 ) -> pd.DataFrame:
     """Add a single high-impact column `pisa_mechanism_call` derived from the
     PISA metrics, plus the supporting boolean `pisa_interface_significant`.
@@ -855,7 +906,7 @@ def classify_mechanism(
         "direct contact"        has a significant P1-P2 protein-protein interface
         "weak/ambiguous contact"       interface present but area too small or p-value too high
         "no contact"            no P1-P2 interface detected (proteins held apart)
-        "no PISA data"                 not_found / error
+        "no PISA data"                 not_found / error / too_large
 
     NOTE: "covalent contact (hook-like)" has been deliberately removed.
     PISA reports polymer-polymer interface bonds, meaning covalent/disulfide
@@ -871,8 +922,11 @@ def classify_mechanism(
                    residues; genuine glue interfaces are usually 500–1500 Å²).
     max_p_value  : PISA p-value above which an interface is considered
                    statistically unconvincing (possibly a crystal contact).
+    copy         : copy the frame before adding the two columns.  Pass False on
+                   large frames to add them in place and skip the duplication.
     """
-    df = df.copy()
+    if copy:
+        df = df.copy()
 
     def _d(row, key, default):
         d = row.get("pisa_data")
@@ -889,7 +943,9 @@ def classify_mechanism(
     df["pisa_interface_significant"] = significant
 
     def _call(row: pd.Series) -> str:
-        if row.get("pisa_fetch_status", "") in (STATUS_NOT_FOUND, STATUS_ERROR, STATUS_PENDING):
+        if row.get("pisa_fetch_status", "") in (
+            STATUS_NOT_FOUND, STATUS_ERROR, STATUS_TOO_LARGE, STATUS_PENDING
+        ):
             return "no PISA data"
         if not row.get("pisa_has_pp_contact"):
             return "no contact"
