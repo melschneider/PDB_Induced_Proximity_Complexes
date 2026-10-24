@@ -1,4 +1,4 @@
-python==3.11
+python==3.12
 openpyxl
 glob2
 pathlib
@@ -6,8 +6,8 @@ numpy
 pandas
 scipy
 scikit-learn
-prody
 biopython
+rdkit
 matplotlib
 seaborn
 plotly
