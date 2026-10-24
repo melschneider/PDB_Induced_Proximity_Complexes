@@ -1,19 +1,18 @@
-name: induced-proximity-db
+name: proxipdb
 channels:
   - conda-forge
   - bioconda
 dependencies:
-  - python==3.11
+  - python==3.12
   - openpyxl
   - glob2
   - pathlib
   - numpy
   - pandas
-  - #pickle
   - scipy
   - scikit-learn
-  - #prody
   - biopython
+  - rdkit
   - matplotlib # plotting
   - seaborn # plotting
   - plotly # plotting
@@ -22,7 +21,6 @@ dependencies:
   - jupyterlab
   - ipykernel
   - papermill # for running notebooks programmatically
-#  - scikit-learn
   - pip
   - pip:
       - ipython_genutils
