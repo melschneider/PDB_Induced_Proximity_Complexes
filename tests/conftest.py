@@ -13,7 +13,7 @@ def sample_row() -> pd.Series:
         "primary_uniprot_accessions_valid_int_only_list": [
             "P12345", "Q67890"
         ],
-        "interaction_type": {"bm1": "ternary_3body"},
+        "bridging_topology": {"bm1": "ternary_3body"},
         "bm_interaction_profile": {},
     })
 
@@ -38,8 +38,8 @@ def sample_pisa_row() -> pd.Series:
 def sample_conservation_row() -> pd.Series:
     """Row with conservation-related columns."""
     return pd.Series({
-        "valid_entity_sequences": {"5": "sp|P12345", "6": "sp|Q67890"},
-        "residues_involvement": {"5 - bm1": ["10", "20", "30"]},
+        "valid_entity_sequences_construct": {"5": "sp|P12345", "6": "sp|Q67890"},
+        "residues_involvement_entityseq": {"5 - bm1": ["10", "20", "30"]},
         "pp_residues_by_entity": {},
     })
 

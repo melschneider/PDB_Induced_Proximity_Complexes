@@ -225,8 +225,8 @@ class ConservationSession:
 def conservation_df(n):
     return pd.DataFrame([{
         "pdb_id": f"p{i:04d}",
-        "valid_entity_sequences": {"1": "M" * SEQUENCE_LENGTH, "2": "M" * SEQUENCE_LENGTH},
-        "residues_involvement": {
+        "valid_entity_sequences_construct": {"1": "M" * SEQUENCE_LENGTH, "2": "M" * SEQUENCE_LENGTH},
+        "residues_involvement_entityseq": {
             "1 - bm1": [f"{p}A" for p in range(10, 28)],
             "2 - bm1": [f"{p}C" for p in range(40, 52)],
         },
@@ -296,8 +296,8 @@ class TestConservationResidueDetail:
             assert list(frames[True][column]) == list(frames[False][column]), column
 
     def test_detail_columns_keep_their_shape_and_stats(self, frames):
-        with_detail = frames[True]["detailed_conservation_data"].iloc[0]
-        without = frames[False]["detailed_conservation_data"].iloc[0]
+        with_detail = frames[True]["detailed_conservation_data_entityseq"].iloc[0]
+        without = frames[False]["detailed_conservation_data_entityseq"].iloc[0]
         assert set(with_detail) == set(without)
         for key in with_detail:
             assert (with_detail[key]["conservation_stats"]["avg_binding_site_conservation"]
@@ -307,8 +307,8 @@ class TestConservationResidueDetail:
             assert "binding_residues" not in without[key]
 
     def test_pp_detail_drops_the_duplicated_residue_list(self, frames):
-        with_detail = frames[True]["detailed_pp_conservation_data"].iloc[0]
-        without = frames[False]["detailed_pp_conservation_data"].iloc[0]
+        with_detail = frames[True]["detailed_pp_conservation_data_entityseq"].iloc[0]
+        without = frames[False]["detailed_pp_conservation_data_entityseq"].iloc[0]
         assert set(with_detail) == set(without)
         assert "interface_residues" in with_detail["1"]
         assert "interface_residues" not in without["1"]
@@ -321,17 +321,17 @@ class TestConservationFrameHandling:
         out = make_retriever(max_workers=2).enrich_dataframe_with_conservation(
             df, progress_every=0, copy=True)
         assert list(df.columns) == before
-        assert "detailed_conservation_data" in out.columns
+        assert "detailed_conservation_data_entityseq" in out.columns
 
         df = conservation_df(5)
         out = make_retriever(max_workers=2).enrich_dataframe_with_conservation(
             df, progress_every=0, copy=False)
-        assert out is df and "detailed_conservation_data" in df.columns
+        assert out is df and "detailed_conservation_data_entityseq" in df.columns
 
     def test_row_alignment_and_missing_entity(self):
         df = conservation_df(6)
-        df.at[3, "valid_entity_sequences"] = {"99": "M" * SEQUENCE_LENGTH}
-        df.at[3, "residues_involvement"] = {"99 - bm1": ["10A"]}
+        df.at[3, "valid_entity_sequences_construct"] = {"99": "M" * SEQUENCE_LENGTH}
+        df.at[3, "residues_involvement_entityseq"] = {"99 - bm1": ["10A"]}
         out = make_retriever(max_workers=3).enrich_dataframe_with_conservation(
             df, progress_every=0, pisa_residues=PISA_RESIDUES)
         assert list(out["row_marker"]) == list(range(6))
