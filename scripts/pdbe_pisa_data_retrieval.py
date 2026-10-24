@@ -79,7 +79,7 @@ Waals contacts are always the most numerous at a real interface).
 Each interface also carries a `molecules` array (one entry per chain) listing,
 per residue, the `residue_label_seq_ids` and per-residue `buried_surface_areas`.
 The protein–protein interface residues (those with BSA > 0) are extracted from
-here per entity and stored in `pisa_data["ip_residues_by_entity"]`, so the
+here per entity and stored in `pisa_data["ip_residues_by_entity_entityseq"]`, so the
 conservation step (5.8) can score the P-P interface using the same per-(pdb,
 entity) conservation map it already fetches for the protein–ligand site — with
 no additional API calls.  (NOTE: only residue *positions* are kept; full
@@ -434,7 +434,7 @@ def _interface_metrics(iface: dict) -> dict[str, Any]:
 # WITHOUT issuing any extra API calls.
 #
 # Residue positions are read as `label_seq_id` (1-based position along the
-# entity sequence).  This is the SAME numbering used by `residues_involvement`
+# entity sequence).  This is the SAME numbering used by `residues_involvement_entityseq`
 # (built from the binding_sites API `startIndex`/`endIndex` into the entity
 # sequence) and by the PDBe conservation API `index` field, so the protein–
 # ligand and protein–protein residue sets line up against one conservation map.
@@ -522,7 +522,7 @@ def _summarise_structure(
 
     The protein–protein interface residues of every induced-proximity interface
     are also collected per protein entity (union across interfaces) and stored
-    in ``pisa_data["ip_residues_by_entity"]`` as ``{entity_id: [label_seq_id]}``
+    in ``pisa_data["ip_residues_by_entity_entityseq"]`` as ``{entity_id: [label_seq_id]}``
     so Step 5.8 (conservation) can score them with the same score map it already
     fetches for the protein–ligand binding site (no extra API calls).
     """
@@ -551,7 +551,7 @@ def _summarise_structure(
                 if ent is not None and sids:
                     residues_by_entity.setdefault(ent, set()).update(sids)
 
-    ip_residues_by_entity = {
+    ip_residues_by_entity_entityseq = {
         ent: sorted(sids) for ent, sids in residues_by_entity.items()
     }
 
@@ -578,7 +578,7 @@ def _summarise_structure(
                 "ip_p_value": None, "ip_n_residues": 0, "ip_n_hbonds": 0,
                 "ip_n_salt_bridges": 0, "ip_n_covalent": 0, "ip_n_disulfide": 0,
                 "ip_n_vdw": 0, "ip_chains": None, "ip_area_total": 0.0,
-                "n_ip_interfaces": 0, "ip_residues_by_entity": {},
+                "n_ip_interfaces": 0, "ip_residues_by_entity_entityseq": {},
                 "assembly_n_interfaces": out.get("pisa_assembly_n_interfaces"),
                 "assembly_bsa_total":    out.get("pisa_assembly_bsa_total"),
                 "assembly_diss_energy":  out.get("pisa_assembly_diss_energy"),
@@ -605,7 +605,7 @@ def _summarise_structure(
             "ip_chains":        rep["chains"],
             "ip_area_total":    area_total,
             "n_ip_interfaces":  len(induced),
-            "ip_residues_by_entity": ip_residues_by_entity,
+            "ip_residues_by_entity_entityseq": ip_residues_by_entity_entityseq,
             "assembly_n_interfaces": out.get("pisa_assembly_n_interfaces"),
             "assembly_bsa_total":    out.get("pisa_assembly_bsa_total"),
             "assembly_diss_energy":  out.get("pisa_assembly_diss_energy"),
@@ -700,7 +700,7 @@ def _empty_summary(status: str) -> dict[str, Any]:
             "ip_p_value": None, "ip_n_residues": 0, "ip_n_hbonds": 0,
             "ip_n_salt_bridges": 0, "ip_n_covalent": 0, "ip_n_disulfide": 0,
             "ip_n_vdw": 0, "ip_chains": None, "ip_area_total": 0.0,
-            "n_ip_interfaces": 0, "ip_residues_by_entity": {},
+            "n_ip_interfaces": 0, "ip_residues_by_entity_entityseq": {},
             "assembly_n_interfaces": None,
             "assembly_bsa_total": None, "assembly_diss_energy": None,
         },
@@ -802,7 +802,7 @@ def fetch_pisa_interfaces(
         pisa_n_ip_interfaces     int    — usually 1
 
     The single dict column `pisa_data` additionally carries
-        ip_residues_by_entity    dict   — {entity_id: [label_seq_id, ...]} of the
+        ip_residues_by_entity_entityseq    dict   — {entity_id: [label_seq_id, ...]} of the
                                           protein–protein interface residues (BSA > 0)
                                           on each protein entity, unioned over all
                                           induced-proximity interfaces. Consumed by
@@ -854,7 +854,7 @@ def fetch_pisa_interfaces(
         futures = {pool.submit(_work, pdb): pdb for pdb in pdb_context}
         # Discard each Future as soon as it is consumed.  A completed Future
         # keeps a reference to its result, so holding all of them would pin
-        # every summary (including ip_residues_by_entity) for the whole run.
+        # every summary (including ip_residues_by_entity_entityseq) for the whole run.
         for i, fut in enumerate(as_completed(futures), 1):
             pdb, summary = fut.result()
             results[pdb] = summary
@@ -1071,3 +1071,251 @@ if __name__ == "__main__":
 
     # Debug a single structure's interface classification:
     # inspect_pisa(df_final_all, "8vl9", entity_role_resolver=roles_from_p1_p2)
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Threshold sensitivity
+# ═══════════════════════════════════════════════════════════════════════════
+#
+# `classify_mechanism` turns two continuous PISA quantities into a four-way
+# label using two thresholds, and those thresholds do most of the
+# classification work. The default p-value cut of 0.5 in particular is
+# permissive: PISA's p-value asks whether an interface is more hydrophobic
+# than a random surface patch of the same size, and 0.5 admits anything at or
+# better than chance.
+#
+# A reader is entitled to ask which of the mechanism results are properties of
+# the structures and which are properties of the cut. This answers that
+# without re-fetching anything: `pisa_data` already carries `ip_area` and
+# `ip_p_value` for every entry, so the whole grid is a local re-classification.
+
+#: (min_area Å², max_p_value) pairs. The first is the published default; the
+#: rest tighten each threshold separately and then together, so the
+#: contribution of each is visible rather than confounded.
+DEFAULT_SENSITIVITY_GRID: tuple[tuple[float, float], ...] = (
+    (200.0, 0.50),      # published default
+    (200.0, 0.10),      # tighten p only
+    (200.0, 0.05),      # tighten p hard
+    (500.0, 0.50),      # tighten area only (500 Å² ≈ a small real interface)
+    (500.0, 0.10),      # both
+    (1000.0, 0.05),     # strictest: a large, convincingly non-random interface
+)
+
+MECHANISM_CALLS = ("direct contact", "weak/ambiguous contact",
+                   "no contact", "no PISA data")
+
+
+def mechanism_sensitivity(
+    df: pd.DataFrame,
+    grid: Sequence[tuple[float, float]] = DEFAULT_SENSITIVITY_GRID,
+    group_col: str | None = None,
+) -> pd.DataFrame:
+    """Re-classify the mechanism call across a grid of thresholds.
+
+    Purely local: every value needed is already in ``pisa_data``, so this
+    makes no network calls and can be run on any saved build.
+
+    Returns one row per (threshold pair, group), with the count and share of
+    each mechanism call. With ``group_col`` (typically ``"modality"``) an
+    extra block of rows is added per group, plus an ``"ALL"`` group, so the
+    headline per-modality claim can be checked at every threshold.
+
+    The column to read for the paper is ``frac_direct_of_contacting``: the
+    share of entries **that have a detected interface at all** which the
+    thresholds call direct. The plain ``frac_direct`` is diluted by entries
+    with no PISA data, which no threshold choice can affect, so it understates
+    how much the cut is doing.
+    """
+    if "pisa_data" not in df.columns:
+        raise KeyError(
+            "mechanism_sensitivity needs a 'pisa_data' column — load "
+            "df_final_with_pisa.pkl, or pass the frame binding_site_analysis "
+            "expands at load time."
+        )
+
+    rows: list[dict[str, Any]] = []
+    groups: list[tuple[str, pd.DataFrame]] = [("ALL", df)]
+    if group_col and group_col in df.columns:
+        groups += [(str(g), sub) for g, sub in df.groupby(group_col)]
+
+    for min_area, max_p in grid:
+        for gname, sub in groups:
+            called = classify_mechanism(
+                sub, min_area=min_area, max_p_value=max_p, copy=True
+            )["pisa_mechanism_call"]
+            counts = called.value_counts()
+            n = int(len(called))
+            n_direct = int(counts.get("direct contact", 0))
+            n_weak = int(counts.get("weak/ambiguous contact", 0))
+            n_none = int(counts.get("no contact", 0))
+            n_nodata = int(counts.get("no PISA data", 0))
+            # entries where a threshold choice can change the answer
+            n_contacting = n_direct + n_weak
+            rows.append({
+                "min_area": min_area,
+                "max_p_value": max_p,
+                "group": gname,
+                "n": n,
+                "n_direct": n_direct,
+                "n_weak_ambiguous": n_weak,
+                "n_no_contact": n_none,
+                "n_no_data": n_nodata,
+                "frac_direct": n_direct / n if n else float("nan"),
+                "frac_direct_of_contacting": (
+                    n_direct / n_contacting if n_contacting else float("nan")
+                ),
+            })
+    return pd.DataFrame(rows)
+
+
+def format_sensitivity(sens: pd.DataFrame,
+                       group_col: str | None = None) -> str:
+    """Printable sensitivity report, with the stability verdict stated.
+
+    The verdict is the point: a classification whose headline survives a
+    tenfold tightening of the p-value cut is a property of the structures; one
+    that does not is a property of the cut, and must be reported as such.
+    """
+    if sens.empty:
+        return "No PISA data to test."
+
+    base = sens[(sens["min_area"] == 200.0) & (sens["max_p_value"] == 0.5)]
+    lines = [
+        "PISA threshold sensitivity — mechanism call across a threshold grid",
+        "",
+        "  All values are re-classified locally from pisa_data; no re-fetch.",
+        "",
+        f"  {'min area':>9} {'max p':>6}  {'group':<16}{'n':>7}{'direct':>8}"
+        f"{'weak':>7}{'none':>7}{'% direct':>10}{'% of contacting':>17}",
+    ]
+    for _, r in sens.iterrows():
+        lines.append(
+            f"  {r['min_area']:>9.0f} {r['max_p_value']:>6.2f}  "
+            f"{r['group']:<16}{int(r['n']):>7,}{int(r['n_direct']):>8,}"
+            f"{int(r['n_weak_ambiguous']):>7,}{int(r['n_no_contact']):>7,}"
+            f"{r['frac_direct']:>9.1%}{r['frac_direct_of_contacting']:>16.1%}"
+        )
+
+    # --- what moves, and what does not -------------------------------------
+    # Compare the DEFAULT against the strictest point, not the first and last
+    # rows of a sorted grid: sorting by (area, p) puts (200, 0.05) first and
+    # (1000, 0.05) last, so an earlier version of this report compared two
+    # equally strict points and printed "0.0% -> 0.0%", which says nothing.
+    allrows = sens[sens["group"] == "ALL"]
+    if len(allrows) > 1 and not base.empty:
+        b = allrows[(allrows["min_area"] == 200.0)
+                    & (allrows["max_p_value"] == 0.5)]
+        strictest = allrows.sort_values(
+            ["max_p_value", "min_area"], ascending=[True, False])
+        if len(b):
+            b = b.iloc[0]
+            s = strictest.iloc[0]
+            lines += [
+                "",
+                f"  Default (area >= 200, p <= 0.50) vs strictest "
+                f"(area >= {s['min_area']:.0f}, p <= {s['max_p_value']:.2f}), "
+                f"all entries:",
+                f"    direct-contact share   "
+                f"{b['frac_direct']:.1%}  ->  {s['frac_direct']:.1%}",
+                f"    of those contacting    "
+                f"{b['frac_direct_of_contacting']:.1%}  ->  "
+                f"{s['frac_direct_of_contacting']:.1%}",
+            ]
+
+            # Which threshold is doing the work? Tightening one at a time
+            # separates them, and in practice one of the two usually
+            # dominates — which is the actionable readout.
+            p_only = allrows[(allrows["min_area"] == 200.0)
+                             & (allrows["max_p_value"] == 0.10)]
+            a_only = allrows[(allrows["min_area"] == 500.0)
+                             & (allrows["max_p_value"] == 0.50)]
+            if len(p_only) and len(a_only):
+                d_p = b["frac_direct_of_contacting"] - \
+                    p_only.iloc[0]["frac_direct_of_contacting"]
+                d_a = b["frac_direct_of_contacting"] - \
+                    a_only.iloc[0]["frac_direct_of_contacting"]
+                lines += [
+                    "",
+                    "  Which threshold does the work (from the default, "
+                    "tightening one at a time):",
+                    f"    p-value 0.50 -> 0.10   costs {d_p:>6.1%} of the "
+                    f"direct calls",
+                    f"    area 200 -> 500 Å²     costs {d_a:>6.1%}",
+                ]
+                if d_p > 3 * max(d_a, 1e-9):
+                    lines += [
+                        "",
+                        "  ** The p-value cut is doing essentially all of the "
+                        "classification. **",
+                        "     PISA's p-value asks whether an interface is more "
+                        "hydrophobic than a",
+                        "     random surface patch of the same area. An induced "
+                        "interface is small",
+                        "     and not a classical hydrophobic core, so a low "
+                        "p-value is not what",
+                        "     one should expect, and in this dataset almost "
+                        "nothing achieves one.",
+                        "     Report the direct/weak split as an AREA-based "
+                        "classification and",
+                        "     state that the significance cut does not "
+                        "discriminate here, rather",
+                        "     than presenting it as a significance test that "
+                        "most interfaces pass.",
+                    ]
+
+    # --- the headline claim, at every threshold ----------------------------
+    mods = sens[~sens["group"].isin(["ALL"])]
+    if not mods.empty:
+        lines += ["", "  The per-modality claim at each threshold "
+                      "(share of contacting entries called direct):"]
+        piv = mods.pivot_table(index=["min_area", "max_p_value"],
+                               columns="group",
+                               values="frac_direct_of_contacting")
+        for idx, r in piv.iterrows():
+            cells = "  ".join(f"{c.replace('Molecular ', ''):<6} {v:>6.1%}"
+                              for c, v in r.items() if pd.notna(v))
+            lines.append(
+                f"    area >= {idx[0]:>4.0f} Å², p <= {idx[1]:.2f}:  {cells}")
+
+        spread = piv.max(axis=1) - piv.min(axis=1)
+        worst = float(spread.max()) if len(spread) else float("nan")
+        lines += [
+            "",
+            f"  Largest spread between modalities at any threshold: "
+            f"{worst:.1%} points.",
+        ]
+        lines += [
+            "",
+            "  NOTE ON WHICH CLAIM THIS TESTS. Contact *presence*",
+            "  (pisa_has_pp_contact) is threshold-free and is NOT at issue here:",
+            "  no choice of area or p-value changes whether an interface was",
+            "  detected. What this grid tests is the *significant-interface*",
+            "  call, i.e. the direct vs weak/ambiguous split.",
+        ]
+        if worst < 0.10:
+            lines += [
+                "",
+                "  The modalities stay within 10 points of each other at every",
+                "  threshold tested, so the direct/weak split ranks them the",
+                "  same way wherever the cut is placed. Report it as such.",
+            ]
+        else:
+            lines += [
+                "",
+                "  ** The modalities separate by more than 10 points at some",
+                "     threshold, so the direct/weak split is threshold-dependent",
+                "     and any modality comparison based on it must be qualified",
+                "     with the threshold it was measured at. The contact-presence",
+                "     claim is unaffected.",
+            ]
+
+    lines += [
+        "",
+        "  Reading this table: the default p <= 0.5 is permissive — PISA's",
+        "  p-value asks whether an interface is more hydrophobic than a random",
+        "  patch of the same size, so 0.5 admits anything no worse than chance.",
+        "  What the grid shows is how much of the 'direct contact' population",
+        "  survives a stricter reading, and whether the modalities move",
+        "  together when it does.",
+    ]
+    return "\n".join(lines)

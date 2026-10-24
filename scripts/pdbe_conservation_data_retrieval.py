@@ -100,7 +100,7 @@ class PDBConservationRetriever:
     # Parsing helpers
     # ---------------------------
     def parse_valid_entities(self, valid_entities_str) -> Dict[str, str]:
-        """Parse valid_entity_sequences into a dict (handles dict or stringified dict)."""
+        """Parse valid_entity_sequences_construct into a dict (handles dict or stringified dict)."""
         if isinstance(valid_entities_str, dict):
             return valid_entities_str
         try:
@@ -111,27 +111,27 @@ class PDBConservationRetriever:
             logger.warning(f"Failed to parse valid entities: {valid_entities_str}. Error: {e}")
             return {}
 
-    def parse_binding_sites(self, residues_involvement: Any) -> Dict[str, List[str]]:
+    def parse_binding_sites(self, residues_involvement_entityseq: Any) -> Dict[str, List[str]]:
         """
-        Parse residues_involvement into {"<entity_id> - <bm_id>": [residues]}.
+        Parse residues_involvement_entityseq into {"<entity_id> - <bm_id>": [residues]}.
         Accepts a dict, a JSON string, or a Python-literal string.
         """
-        if isinstance(residues_involvement, dict):
-            return residues_involvement
+        if isinstance(residues_involvement_entityseq, dict):
+            return residues_involvement_entityseq
 
-        if isinstance(residues_involvement, str) and residues_involvement.strip():
+        if isinstance(residues_involvement_entityseq, str) and residues_involvement_entityseq.strip():
             try:
-                parsed = json.loads(residues_involvement)
+                parsed = json.loads(residues_involvement_entityseq)
                 if isinstance(parsed, dict):
                     return parsed
             except json.JSONDecodeError:
                 pass
             try:
-                parsed = ast.literal_eval(residues_involvement)
+                parsed = ast.literal_eval(residues_involvement_entityseq)
                 if isinstance(parsed, dict):
                     return parsed
             except (ValueError, SyntaxError):
-                logger.warning(f"Failed to parse residues_involvement (dict expected): {residues_involvement}")
+                logger.warning(f"Failed to parse residues_involvement_entityseq (dict expected): {residues_involvement_entityseq}")
                 return {}
         return {}
 
@@ -149,7 +149,7 @@ class PDBConservationRetriever:
         {entity_id: [residue_positions]}.
 
         Accepts a dict, a JSON string, or a Python-literal string (the PISA
-        `ip_residues_by_entity` value, which may arrive as a real dict from a
+        `ip_residues_by_entity_entityseq` value, which may arrive as a real dict from a
         pickle or as a stringified dict from a CSV round-trip). Returns {} for
         anything unusable (e.g. when the PISA step was not run).
         """
@@ -225,7 +225,7 @@ class PDBConservationRetriever:
 
         `keep_scores=False` omits the per-residue score list, keeping only the
         four summary statistics. The list is the single largest contributor to
-        detailed_conservation_data and is debug detail; see
+        detailed_conservation_data_entityseq and is debug detail; see
         enrich_dataframe_with_conservation(keep_residue_detail=...).
         """
         empty = {
@@ -267,8 +267,8 @@ class PDBConservationRetriever:
                    pp_residues_by_entity)
 
         `keep_residue_detail=False` drops the per-residue score lists and the
-        copies of the residue labels (which already live in residues_involvement
-        and pisa_data["ip_residues_by_entity"]) from the returned detail dicts,
+        copies of the residue labels (which already live in residues_involvement_entityseq
+        and pisa_data["ip_residues_by_entity_entityseq"]) from the returned detail dicts,
         keeping the summary statistics.
 
         `pp_residues_by_entity` is an optional {entity_id: [label_seq_id, ...]}
@@ -323,7 +323,7 @@ class PDBConservationRetriever:
                     'conservation_stats': binding_conservation,
                 }
                 if keep_residue_detail:
-                    # Duplicate of residues_involvement; only stored on request.
+                    # Duplicate of residues_involvement_entityseq; only stored on request.
                     detail['binding_residues'] = binding_residues
                 result['binding_site_conservation'][f"{entity_id} - {bound_mol_id}"] = detail
 
@@ -354,7 +354,7 @@ class PDBConservationRetriever:
                     'conservation_stats': pp_conservation,
                 }
                 if keep_residue_detail:
-                    # Duplicate of pisa_data["ip_residues_by_entity"].
+                    # Duplicate of pisa_data["ip_residues_by_entity_entityseq"].
                     pp_detail['interface_residues'] = pp_residues
                 result['pp_conservation'][entity_id] = pp_detail
 
@@ -381,21 +381,21 @@ class PDBConservationRetriever:
             - avg_binding_conservation_per_entity: {"<entity> - <bm>": float|None}
             - max_binding_conservation_per_entity: {"<entity> - <bm>": float|None}
             - highly_conserved_binding_residues_per_entity: {"<entity> - <bm>": int}
-            - detailed_conservation_data: {"<entity> - <bm>": {...}}
+            - detailed_conservation_data_entityseq: {"<entity> - <bm>": {...}}
 
         Protein–protein interface conservation (always produced; populated only
         when `pisa_residues` is supplied — otherwise empty dicts):
             - avg_pp_conservation_per_entity: {entity_id: float|None}
             - max_pp_conservation_per_entity: {entity_id: float|None}
             - highly_conserved_pp_residues_per_entity: {entity_id: int}
-            - detailed_pp_conservation_data: {entity_id: {...}}
+            - detailed_pp_conservation_data_entityseq: {entity_id: {...}}
 
         Parameters
         ----------
         pisa_residues
             OPTIONAL second-layer input. A mapping ``{pdb_id: {entity_id:
             [label_seq_id, ...]}}`` of protein–protein interface residues, taken
-            from the PISA step's ``pisa_data["ip_residues_by_entity"]`` (Step
+            from the PISA step's ``pisa_data["ip_residues_by_entity_entityseq"]`` (Step
             5.7). When provided, conservation is also scored at the P-P interface
             using the SAME per-(pdb, entity) score map already fetched for the
             protein–ligand site — no additional API calls are made. When omitted,
@@ -405,10 +405,10 @@ class PDBConservationRetriever:
             PISA columns into ``df_final_with_conservation``.
         keep_residue_detail
             Store the per-residue conservation score lists, and the copies of the
-            residue labels, inside ``detailed_conservation_data`` and
-            ``detailed_pp_conservation_data``. These are the largest contributors
+            residue labels, inside ``detailed_conservation_data_entityseq`` and
+            ``detailed_pp_conservation_data_entityseq``. These are the largest contributors
             to those two columns and are redundant: the residue labels already
-            live in ``residues_involvement`` and ``pisa_data["ip_residues_by_
+            live in ``residues_involvement_entityseq`` and ``pisa_data["ip_residues_by_
             entity"]``, and the per-residue scores are debug detail that the
             analysis notebooks do not read. Default False keeps the structure of
             both columns and all summary statistics, with
@@ -434,8 +434,8 @@ class PDBConservationRetriever:
             (idx, pdb, seqs, involvement,
              pisa_residues.get(pdb, {}) if pp_enabled else {})
             for idx, pdb, seqs, involvement in zip(
-                df.index, df['pdb_id'], df['valid_entity_sequences'],
-                df['residues_involvement'],
+                df.index, df['pdb_id'], df['valid_entity_sequences_construct'],
+                df['residues_involvement_entityseq'],
             )
         ]
 
@@ -500,12 +500,12 @@ class PDBConservationRetriever:
         df_enriched['avg_binding_conservation_per_entity'] = avg_col
         df_enriched['max_binding_conservation_per_entity'] = max_col
         df_enriched['highly_conserved_binding_residues_per_entity'] = high_col
-        df_enriched['detailed_conservation_data'] = detail_col
+        df_enriched['detailed_conservation_data_entityseq'] = detail_col
 
         df_enriched['avg_pp_conservation_per_entity'] = pp_avg_col
         df_enriched['max_pp_conservation_per_entity'] = pp_max_col
         df_enriched['highly_conserved_pp_residues_per_entity'] = pp_high_col
-        df_enriched['detailed_pp_conservation_data'] = pp_detail_col
+        df_enriched['detailed_pp_conservation_data_entityseq'] = pp_detail_col
 
         del records
 

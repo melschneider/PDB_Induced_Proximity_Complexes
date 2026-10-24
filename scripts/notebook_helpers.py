@@ -48,12 +48,12 @@ MIN_STRONG_HBONDS = 2
 
 # {"<entity_id> - <bmID>": ...} — dropped when the pair falls below threshold
 PAIR_KEYED_COLUMNS = (
-    "residues_involvement",
+    "residues_involvement_entityseq",
     "residueCounts",
     "avg_binding_conservation_per_entity",
     "max_binding_conservation_per_entity",
     "highly_conserved_binding_residues_per_entity",
-    "detailed_conservation_data",
+    "detailed_conservation_data_entityseq",
 )
 
 # {"<bmID>": ...} — dropped when the bound molecule no longer bridges 2+ proteins
@@ -64,7 +64,7 @@ BM_KEYED_COLUMNS = (
 
 # {"<entity_id>": ...} — dropped when the protein entity falls below threshold
 ENTITY_KEYED_COLUMNS = (
-    "valid_entity_sequences",
+    "valid_entity_sequences_construct",
     "protein_entity_to_chains_valid_int_only",
     "protein_entity_to_uniprot_valid_int_only",
     "protein_entity_to_uniprot_primary_valid_int_only",
@@ -74,7 +74,7 @@ ENTITY_KEYED_COLUMNS = (
     "avg_pp_conservation_per_entity",
     "max_pp_conservation_per_entity",
     "highly_conserved_pp_residues_per_entity",
-    "detailed_pp_conservation_data",
+    "detailed_pp_conservation_data_entityseq",
 )
 
 # {"<entity_id>": [bmID, ...]} — key and value list are both filtered
@@ -182,9 +182,9 @@ def _prune_row(row, min_residues, require_all_entities):
 
     # Topology labels must be recomputed: dropping a sub-threshold protein can turn a
     # higher-order complex back into a classic 3-body one.
-    if "interaction_type" in row:
+    if "bridging_topology" in row:
         n_entities = Counter(key.split(" - ")[1] for key in kept_pairs)
-        row["interaction_type"] = {
+        row["bridging_topology"] = {
             bm: ("ternary_3body" if n == 2 else f"higher_order_{n + 1}body")
             for bm, n in n_entities.items()
         }
@@ -201,10 +201,10 @@ def _prune_row(row, min_residues, require_all_entities):
         }
 
     # Protein–protein interface residues recorded by Step 5.7
-    if isinstance(row.get("pisa_data"), dict) and "ip_residues_by_entity" in row["pisa_data"]:
+    if isinstance(row.get("pisa_data"), dict) and "ip_residues_by_entity_entityseq" in row["pisa_data"]:
         row["pisa_data"] = dict(row["pisa_data"])
-        row["pisa_data"]["ip_residues_by_entity"] = {
-            e: v for e, v in row["pisa_data"]["ip_residues_by_entity"].items()
+        row["pisa_data"]["ip_residues_by_entity_entityseq"] = {
+            e: v for e, v in row["pisa_data"]["ip_residues_by_entity_entityseq"].items()
             if e in kept_entities
         }
 
@@ -286,7 +286,7 @@ def filter_by_uniprot_set(df: pd.DataFrame, uniprot_set: set) -> pd.DataFrame:
 
 def is_higher_order_row(row: pd.Series) -> bool:
     """True if any bridging molecule is a higher-order (4-body+) interaction."""
-    itypes = row.get("interaction_type", {}) or {}
+    itypes = row.get("bridging_topology", {}) or {}
     return any(str(t).startswith("higher_order_") for t in itypes.values())
 
 

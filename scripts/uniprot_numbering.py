@@ -9,8 +9,8 @@ Every residue position produced by the ProxiPDB pipeline is expressed in
 first residue of the construct that was crystallised, not of the canonical
 UniProt protein:
 
-* ``residues_involvement`` labels (``"99E"`` → entity position 99, residue E)
-* ``pisa_data["ip_residues_by_entity"]`` (``label_seq_id`` lists)
+* ``residues_involvement_entityseq`` labels (``"99E"`` → entity position 99, residue E)
+* ``pisa_data["ip_residues_by_entity_entityseq"]`` (``label_seq_id`` lists)
 * the PDBe-KB conservation ``index``
 
 Those three agree with each other, so analyses that stay inside the pipeline
@@ -38,7 +38,7 @@ be compared, and reports how well it succeeded.
 How the mapping is built
 ------------------------
 The construct sequence is already carried in the dataframes
-(``valid_entity_sequences`` → the per-site ``sequence`` column), so the map is
+(``valid_entity_sequences_construct`` → the per-site ``sequence`` column), so the map is
 obtained by aligning that sequence to the UniProt canonical sequence:
 
 1. Fetch the canonical sequence once per accession
@@ -50,7 +50,7 @@ obtained by aligning that sequence to the UniProt canonical sequence:
    tag residues fall outside a kept block and are reported as unmapped rather
    than mapped to the wrong position.
 3. Validate the result against the amino-acid letter carried in every
-   ``residues_involvement`` label — the map is only accepted for a site if the
+   ``residues_involvement_entityseq`` label — the map is only accepted for a site if the
    letters agree.
 
 Alignment, not SIFTS, is the default because it needs no second web service and
@@ -527,7 +527,7 @@ class NumberingBridge:
                    pdb_id: Optional[str] = None,
                    entity_id=None,
                    require_validated: bool = True) -> Tuple[Set[int], int, str]:
-        """:meth:`map_positions` for raw ``residues_involvement`` labels."""
+        """:meth:`map_positions` for raw ``residues_involvement_entityseq`` labels."""
         pairs = parse_residue_labels(labels)
         return self.map_positions(
             uniprot_id, entity_sequence, [p for p, _ in pairs],
@@ -581,12 +581,36 @@ def load_prebuilt(cache_path: str = DEFAULT_CACHE_PATH,
 # --------------------------------------------------------------------------- #
 # The validation panel
 # --------------------------------------------------------------------------- #
+# Per-site frame column names, newest first.  v1.1 renamed these to carry the
+# numbering frame in the name; the old names are still accepted so the audit
+# works on a frame built before the rename.  Silently reading neither is the
+# failure this list exists to prevent: it returned an empty panel while every
+# other section carried on, which looked like "no sites have lettered labels"
+# rather than "the column is called something else now".
+_LABEL_COLS = ("residues_entityseq", "residues")
+_SEQUENCE_COLS = ("sequence_construct", "sequence")
+
+
+def _first_present(row, names, default=None):
+    """Value of the first attribute in `names` that exists and is not None."""
+    for name in names:
+        value = getattr(row, name, None)
+        if value is not None:
+            return value
+    return default
+
+
 def numbering_audit(site_df: pd.DataFrame,
                     bridge: NumberingBridge,
-                    label_col: str = "residues",
+                    label_col: str | None = None,
                     min_labels: int = 3,
                     prefetch: bool = True) -> pd.DataFrame:
-    """Per-site frame check: which numbering do ``residues`` labels live in?
+    """Per-site frame check: which numbering do the residue labels live in?
+
+    ``label_col`` defaults to whichever of ``residues_entityseq`` (v1.1) or
+    ``residues`` (v1.0) the frame actually carries; pass it explicitly to force
+    one. The construct sequence is read from ``sequence_construct`` or
+    ``sequence`` by the same rule.
 
     For every site, the fraction of labelled residues whose amino-acid letter
     matches (a) the construct sequence at that index, (b) the UniProt canonical
@@ -600,16 +624,26 @@ def numbering_audit(site_df: pd.DataFrame,
     if prefetch:
         bridge.prefetch(site_df["uniprot_id"].dropna().unique())
 
+    # Resolve the label column once, against the frame's actual columns.
+    label_cols = (label_col,) if label_col else _LABEL_COLS
+    present = [c for c in label_cols if c in site_df.columns]
+    if not present:
+        raise KeyError(
+            f"numbering_audit: none of {list(label_cols)} is a column of the "
+            f"site frame (it has {list(site_df.columns)[:12]}...). The v1.1 "
+            f"rename moved 'residues' to 'residues_entityseq'."
+        )
+
     rows = []
     for r in site_df.itertuples():
-        labels = getattr(r, label_col, None) or []
+        labels = _first_present(r, present) or []
         pairs = parse_residue_labels(labels)
         pairs = [(p, aa) for p, aa in pairs if aa is not None]
         if len(pairs) < min_labels:
             continue
 
         acc = getattr(r, "uniprot_id", None)
-        ent_seq = getattr(r, "sequence", "") or ""
+        ent_seq = _first_present(r, _SEQUENCE_COLS, "") or ""
         unp_seq = bridge.uniprot_sequence(acc)
 
         ent_rate = _rate(*_letter_agreement(pairs, ent_seq))
@@ -714,9 +748,17 @@ def summarise_audit(audit_df: pd.DataFrame,
 
 def mappability_report(audit_df: pd.DataFrame,
                        threshold: float = DEFAULT_MIN_LETTER_AGREEMENT) -> dict:
-    """Counts of sites/proteins whose positions are usable in UniProt space."""
+    """Counts of sites/proteins whose positions are usable in UniProt space.
+
+    The empty case returns every key the populated case does, so a caller
+    formatting the report cannot die with a KeyError on an empty panel — which
+    is exactly how the v1.1 column rename surfaced, several cells after the
+    cause.
+    """
     if audit_df.empty:
-        return {"n_sites": 0, "n_usable": 0, "n_proteins": 0, "n_proteins_usable": 0}
+        return {"n_sites": 0, "n_usable": 0, "frac_usable": float("nan"),
+                "n_proteins": 0, "n_proteins_usable": 0,
+                "unusable_proteins": []}
     ok = audit_df["mapped"] >= threshold
     return {
         "n_sites": int(len(audit_df)),
@@ -727,3 +769,237 @@ def mappability_report(audit_df: pd.DataFrame,
         "unusable_proteins": sorted(set(audit_df.loc[~ok, "uniprot_id"])
                                     - set(audit_df.loc[ok, "uniprot_id"])),
     }
+
+
+# --------------------------------------------------------------------------- #
+# Writing the UniProt frame upstream, onto df_final
+# --------------------------------------------------------------------------- #
+#
+# Until now the construct -> UniProt conversion happened in each analysis
+# notebook that needed it. That worked, but it meant every consumer had to
+# know that `residues_involvement_entityseq` is not comparable with external
+# annotation, and had to remember to convert. A consumer who forgets gets
+# plausible-looking overlap statistics that measure coincidence (§11m).
+#
+# Writing the converted frame onto `df_final` in the pipeline removes that
+# obligation: both frames are then present, named, and carry their own
+# provenance. It is purely additive — nothing is renamed or dropped — which
+# the v1.1 suffix convention is what makes possible.
+
+#: Column names produced by :func:`add_uniprot_positions`.
+UNIPROT_FRAME_COLUMNS = (
+    "residues_involvement_uniprot",
+    "residues_involvement_uniprot_provenance",
+    "residues_involvement_uniprot_unmapped",
+)
+
+#: Provenance values a site can carry. The last two are failures, and they are
+#: kept distinct because they need different responses: "unvalidated" means a
+#: map exists but its residue letters disagree (suspect the construct or the
+#: accession), "unavailable" means no canonical sequence or no map at all
+#: (suspect coverage).
+PROVENANCE_VALUES = ("alignment", "identity", "sifts",
+                     "unvalidated", "unavailable")
+
+_UNIPROT_MAP_COLS = ("protein_entity_to_uniprot_primary_valid_int_only",)
+_RESIDUES_COLS = ("residues_involvement_entityseq", "residues_involvement")
+_ENTITY_SEQ_COLS = ("valid_entity_sequences_construct", "valid_entity_sequences")
+
+
+def _entity_of(pair_key: str) -> str:
+    """``"5 - bm1"`` -> ``"5"``. The pipeline's composite key (§5c)."""
+    return str(pair_key).split(" - ", 1)[0].strip()
+
+
+def add_uniprot_positions(
+    df: pd.DataFrame,
+    bridge: "NumberingBridge",
+    *,
+    copy: bool = True,
+    include_pisa: bool = True,
+    require_validated: bool = True,
+    progress: bool = True,
+) -> Tuple[pd.DataFrame, dict]:
+    """Add the UniProt-numbered twin of every position column, in place.
+
+    Adds three columns keyed exactly like ``residues_involvement_entityseq``
+    (``"<entity_id> - <boundMoleculeId>"``):
+
+    ``residues_involvement_uniprot``
+        sorted UniProt canonical positions, as a list of ints
+    ``residues_involvement_uniprot_provenance``
+        how the map was obtained, or why it was not (:data:`PROVENANCE_VALUES`)
+    ``residues_involvement_uniprot_unmapped``
+        how many entity positions had no canonical counterpart — tags,
+        engineered mutations, non-canonical isoform stretches
+
+    and, when ``include_pisa`` and a ``pisa_data`` column is present, the key
+    ``ip_residues_by_entity_uniprot`` inside each ``pisa_data`` dict.
+
+    **A site whose map cannot be validated gets an empty list, never an
+    approximate position.** That is the same contract as
+    :meth:`NumberingBridge.map_positions`, and it is the reason the provenance
+    column exists: a consumer can tell "this protein has no annotation here"
+    from "we could not convert this site", which a bare empty list cannot.
+
+    Returns ``(df, report)``. The report is what the pipeline cell prints and
+    what the manuscript quotes for conversion coverage.
+    """
+    if copy:
+        df = df.copy()
+
+    res_col = next((c for c in _RESIDUES_COLS if c in df.columns), None)
+    if res_col is None:
+        raise KeyError(
+            "add_uniprot_positions needs 'residues_involvement_entityseq' "
+            f"(or the v1.0 name 'residues_involvement'); found none of "
+            f"{_RESIDUES_COLS}"
+        )
+    seq_col = next((c for c in _ENTITY_SEQ_COLS if c in df.columns), None)
+    if seq_col is None:
+        raise KeyError(
+            "add_uniprot_positions needs 'valid_entity_sequences_construct' "
+            f"(or the v1.0 name 'valid_entity_sequences'); found none of "
+            f"{_ENTITY_SEQ_COLS}"
+        )
+    uni_col = next((c for c in _UNIPROT_MAP_COLS if c in df.columns), None)
+    if uni_col is None:
+        raise KeyError(
+            "add_uniprot_positions needs "
+            "'protein_entity_to_uniprot_primary_valid_int_only'"
+        )
+
+    out_pos, out_prov, out_unmapped = [], [], []
+    pisa_converted = 0
+    stats = Counter()
+    n_positions_in = n_positions_out = n_unmapped_total = 0
+
+    pisa_col = "pisa_data" if (include_pisa and "pisa_data" in df.columns) else None
+
+    for row in df.itertuples(index=False):
+        residues = getattr(row, res_col, None) or {}
+        seqs = getattr(row, seq_col, None) or {}
+        unis = getattr(row, uni_col, None) or {}
+        pdb_id = getattr(row, "pdb_id", None)
+
+        pos_map, prov_map, unmapped_map = {}, {}, {}
+        if isinstance(residues, dict):
+            for key, labels in residues.items():
+                entity = _entity_of(key)
+                uid = unis.get(entity) if isinstance(unis, dict) else None
+                seq = seqs.get(entity) if isinstance(seqs, dict) else None
+                n_in = len(labels or [])
+                n_positions_in += n_in
+                if not uid or not seq:
+                    pos_map[key] = []
+                    prov_map[key] = "unavailable"
+                    unmapped_map[key] = n_in
+                    stats["unavailable"] += 1
+                    n_unmapped_total += n_in
+                    continue
+                mapped, n_unmapped, provenance = bridge.map_labels(
+                    uid, seq, labels, pdb_id=pdb_id, entity_id=entity,
+                    require_validated=require_validated,
+                )
+                pos_map[key] = sorted(int(p) for p in mapped)
+                prov_map[key] = provenance
+                unmapped_map[key] = int(n_unmapped)
+                stats[provenance] += 1
+                n_positions_out += len(mapped)
+                n_unmapped_total += int(n_unmapped)
+
+        out_pos.append(pos_map)
+        out_prov.append(prov_map)
+        out_unmapped.append(unmapped_map)
+
+        # --- the PISA interface residues, same treatment -------------------
+        if pisa_col is not None:
+            pdata = getattr(row, pisa_col, None)
+            if isinstance(pdata, dict):
+                ip = pdata.get("ip_residues_by_entity_entityseq") or \
+                     pdata.get("ip_residues_by_entity")
+                if isinstance(ip, dict) and ip:
+                    conv = {}
+                    for entity, positions in ip.items():
+                        uid = unis.get(str(entity)) if isinstance(unis, dict) else None
+                        seq = seqs.get(str(entity)) if isinstance(seqs, dict) else None
+                        if not uid or not seq:
+                            conv[str(entity)] = []
+                            continue
+                        mapped, _, _ = bridge.map_positions(
+                            uid, seq, positions, pdb_id=pdb_id,
+                            entity_id=entity,
+                            require_validated=require_validated,
+                        )
+                        conv[str(entity)] = sorted(int(p) for p in mapped)
+                    pdata["ip_residues_by_entity_uniprot"] = conv
+                    pisa_converted += 1
+
+    df["residues_involvement_uniprot"] = out_pos
+    df["residues_involvement_uniprot_provenance"] = out_prov
+    df["residues_involvement_uniprot_unmapped"] = out_unmapped
+
+    n_sites = int(sum(stats.values()))
+    ok = int(sum(stats[k] for k in ("alignment", "identity", "sifts")))
+    report = {
+        "n_rows": int(len(df)),
+        "n_sites": n_sites,
+        "n_sites_converted": ok,
+        "frac_sites_converted": ok / n_sites if n_sites else float("nan"),
+        "by_provenance": dict(stats),
+        "n_positions_in": n_positions_in,
+        "n_positions_out": n_positions_out,
+        "n_positions_unmapped": n_unmapped_total,
+        "n_pisa_rows_converted": pisa_converted,
+        "require_validated": require_validated,
+    }
+    if progress:
+        print(format_uniprot_frame_report(report))
+    return df, report
+
+
+def format_uniprot_frame_report(report: dict) -> str:
+    """Printable coverage report for :func:`add_uniprot_positions`."""
+    n = report.get("n_sites", 0)
+    lines = [
+        "Upstream UniProt numbering frame",
+        "",
+        f"  rows processed            : {report['n_rows']:>8,}",
+        f"  (entity, bound-molecule) sites : {n:>3,}",
+        f"  converted with a validated map : "
+        f"{report['n_sites_converted']:,} ({report['frac_sites_converted']:.1%})",
+        "",
+        "  by provenance:",
+    ]
+    for k in PROVENANCE_VALUES:
+        v = report.get("by_provenance", {}).get(k, 0)
+        if v:
+            lines.append(f"    {k:<14}{v:>8,}")
+    lines += [
+        "",
+        f"  entity positions in       : {report['n_positions_in']:>8,}",
+        f"  UniProt positions out     : {report['n_positions_out']:>8,}",
+        f"  no canonical counterpart  : {report['n_positions_unmapped']:>8,}"
+        "   (tags, engineered mutations, isoform stretches)",
+    ]
+    if report.get("n_pisa_rows_converted"):
+        lines.append(
+            f"  pisa_data rows converted  : "
+            f"{report['n_pisa_rows_converted']:>8,}"
+            "   (ip_residues_by_entity_uniprot)")
+    lines += [
+        "",
+        "  A site with an unvalidated or unavailable map gets an EMPTY list,",
+        "  never an approximate position. Read the provenance column before",
+        "  treating an empty list as 'no residues here'.",
+    ]
+    unav = report.get("by_provenance", {}).get("unavailable", 0)
+    unval = report.get("by_provenance", {}).get("unvalidated", 0)
+    if n and (unav + unval) > 0.05 * n:
+        lines += [
+            "",
+            "  ** WARNING ** more than 5% of sites did not convert. Check that",
+            "     Step 5.6c prefetched every accession in this build before",
+            "     quoting any comparison with external annotation.",
+        ]
+    return "\n".join(lines)
