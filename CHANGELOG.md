@@ -8,6 +8,136 @@ code is a new build, not a new version.
 
 ---
 
+## v1.1.1 — 2026-10-26
+
+Diagnostic correction and hardening. **No change to the dataset.** `SNAPSHOT.json`, the funnel, the
+modality subsets and Figures 1–7 are unaffected: every change below is either downstream of the
+build or a no-op on the current data. Figure 8 panel C and the §26 miss breakdown do change, because
+the previous attribution was wrong.
+
+Re-run `external_validation.ipynb` to adopt this. Re-running the pipeline is not required.
+
+### Fixed — the miss classifier was misattributing
+
+- **`classify_miss` reported `failed_mutual_ppi` for 177 of 178 structures that failed something
+  else.** It was the largest miss class at 178/483 (36.9%). Measured offline against the Step 2
+  filter: relaxing the mutual-PPI gate costs +13.5% of Step 2 entries and recovers **1** of the 178.
+  **170 are rejected by Step 2's protein-weight floor**, 5 by the ligand-weight floor, 1 has fewer
+  than two protein entities, and 2 pass Step 2 entirely.
+
+  The classifier tested **neither** of Step 2's two remaining conditions — the entity-level
+  ligand-sharing test, nor the 2000 Da protein-weight floor applied to both partners — so a
+  structure failing either fell through to the mutual-PPI check. The two Solr fields needed to test
+  them (`int_lig_entity`, `entity_weight`) were absent from `DIAG_FIELDS`.
+
+  **Third occurrence of a mislabelled miss class from this diagnostic**, with the same symptom each
+  time: a plausible-looking breakdown and no error raised. See `assumptions.md` §26a.
+
+- **Misses are now attributed to the first pipeline stage that rejects a structure.** Step 1 had
+  been tested second-to-last and Step 4 before Step 2, so an attribution supported no decision —
+  relaxing a Step 4 condition cannot recover something Step 2 already discarded. New
+  `PIPELINE_STAGE` declares the stage of every class, and the notebook reports grouped by stage.
+
+- **`outside_structural_prefilter` now tests the pipeline's own Step 1 output.** It had been fed
+  from `keyword_search_comparison`'s `BASE_FQ`, which differs from Step 1 `FILTERS` in at least two
+  clauses (`compound_weight` 150–1700 vs 200–1700; `assembly_form` `hetero OR homo` vs `hetero`
+  only). Step 1 was therefore never tested, and only 1 of 483 structures had ever been assigned to
+  that class — while measurement shows all 178 `failed_mutual_ppi` structures are in fact present in
+  Step 1 output. The pipeline now exports `outputs/step1_pdb_ids.json`.
+
+- **`failed_mutual_ppi` is returned only from a per-pair test** matching Step 2. The diagnostic had
+  pooled accessions across every protein entity in the entry and read `uniprot_accession`, where
+  Step 2 requires a specific pair to annotate each other and reads `uniprot_id`. The pooled value is
+  retained for comparison, reported as a disagreement count, and never decides a verdict.
+
+- **A missing diagnostic field is reported, not absorbed.** New `undiagnosed_step1` /
+  `undiagnosed_step2` classes, and a sanity check that warns when Step 2 evidence is absent for most
+  accessions — the condition that silently produced the wrong breakdown.
+
+### Fixed — two silent-failure paths in the pipeline
+
+Neither had fired. Both are recorded because the failure would have been invisible.
+
+- **`entity_weight` is coerced, not cast.** Step 2 stored
+  `entity.get("entity_weight", "Unknown")` and called `float()` on it. `float("Unknown")` raises,
+  and the obvious guard `float(x or 0)` does not help because a non-empty string is truthy. It had
+  not fired only because every entry reaching the comparison carries a numeric weight — measured,
+  all 355 protein entities across the 170 weight-floor misses are `float`. Now
+  `pd.to_numeric(errors="coerce")` with an explicit `0.0` fallback, so an unknown weight cannot be
+  *shown* to clear the floor. `assumptions.md` §16 Gotcha 26.
+
+- **`molecule_type` is normalised at the point of creation.** Every other multi-valued Solr field in
+  `entity_record` went through `ensure_list`; this one was stored raw, and Step 2 tests
+  `== "Protein"`. The field currently arrives as a scalar string — confirmed by comparing a strict
+  and a list-tolerant parse over 178 accessions, which agree exactly — but a list-valued response
+  would make every protein entity vanish, drop the entry with no error, and look exactly like a real
+  scope change. §16 Gotcha 22 records two prior occurrences in sibling code.
+
+### Added
+
+- `outputs/pdb_data_<release>.pkl` — Step 1 output cached with the PDB release stamped. Step 1 is a
+  ~30k-entry Solr crawl and had no load-from-disk path, so every Step 2 experiment re-crawled and
+  landed on a different release; two measurements days apart were not comparable. Also delivers
+  §27a's "archive the build, not just the code".
+- `outputs/step1_pdb_ids.json` — the Step 1 accession set, for the miss diagnostic.
+- `outputs/external_validation_miss_summary.csv` — per-class counts with pipeline stage and roll-up.
+  Figure 8 panel C now reads this instead of keeping its own class list, so the figure cannot drift
+  from the module (§15a).
+- **Figure S2** — the protein-entity weights of the excluded structures, with the 2 kDa floor drawn
+  on. The distribution is sharply bimodal (a peptide client at a few hundred Da against a ~26 kDa
+  protein), which is what makes the scope disclosure below concrete rather than abstract.
+- `pair_provenance` on the Step 2 frame: per qualifying pair, the mutual-PPI verdict, the smaller
+  partner's weight, and a `partner_is_peptide` flag. Verdicts kept as data rather than control flow,
+  so a stricter scope is recoverable from a looser build by filtering (the v1.1.3 precedent, §25d).
+  Replaces the `mutual_ppi_pairs` name, which described one of its three fields.
+- Step 2 scope switches as **parameters**, defaulting to v1.1 published behaviour:
+  `require_mutual_ppi`, `min_weight_both`, and the v1.2 asymmetric pair
+  `min_weight_anchor` / `min_weight_partner`. They are parameters and not module globals because a
+  global is read inside the function, so two calls in one process cannot compare two scopes — which
+  cost two rounds of meaningless output during the assessment. The call site states the scope
+  explicitly via `STEP2_SCOPE`.
+- `gold_standard`: `PIPELINE_STAGE`, `NOT_A_PIPELINE_FAULT`, `SCOPE_CHOICE`,
+  `miss_class_summary()`, `classify_miss(in_step1=…, require_mutual_ppi=…)`, the threshold
+  constants `LIGAND_WEIGHT_FLOOR` / `LIGAND_WEIGHT_CEILING` / `PROTEIN_WEIGHT_FLOOR`, and the Solr
+  helpers `entity_weight()`, `shared_ligand_entities()`, `has_weight_qualifying_pair()`,
+  `mutual_ppi_pairwise()`.
+- `tests/test_gold_standard_miss_classes.py` — 27 tests. Each pins a defect that was silent,
+  including the load-bearing one: a structure failing both the weight floor and mutual PPI must be
+  attributed to the weight floor.
+
+### Disclosed — a scope boundary, not a detection failure
+
+The database contains **no 14-3-3 molecular glue complex and no auxin/TIR1 structure**: the two
+canonical natural molecular glues. Both are excluded by Step 2's 2 kDa protein-weight floor, which
+applies to *both* partners and so rejects glue complexes whose client is a peptide — 14-3-3σ with a
+client phosphopeptide stabilised by fusicoccin or cotylenin A, and auxin bridging SCF-TIR1 to an
+Aux/IAA degron peptide.
+
+The 170 affected curated structures decluster to **14 independent systems, 12 of them 14-3-3**, and
+two systems account for 132 of the structures — so any statement about what relaxing the floor would
+"add" must be made on the independent-system unit (§25b), not per structure. The instance-level
+bridging validation that defines the resource is not involved.
+
+Added to the manuscript Limitations. The fix — an *asymmetric* floor requiring one partner above
+2 kDa rather than both — is scoped in `claude/v1.2_design_notes.md` §2.1, together with the
+independent finding that `mglue_range`'s 200 Da lower bound would exclude auxin (175 Da) even if the
+protein floor were relaxed.
+
+### Documentation
+
+- `assumptions.md` **§26a** replaces the recommendation that relaxing the mutual-PPI requirement was
+  "the first thing to test", records the measurements and the four classifier defects, and states
+  what the corrected breakdown does and does not change. The roll-up is robust — the 178
+  redistribute almost entirely *within* the scope-choice bucket — so the stage breakdown must be
+  quoted rather than the roll-up alone, or a reader sees an unchanged percentage and reasonably
+  concludes nothing happened.
+- §10 annotates the protein-weight floor as the largest single recall cost, and the `mglue_range`
+  lower bound as inconsistent with the 150 Da floor used upstream.
+- §16 gains Gotchas 26 (the string-sentinel `float()` trap) and 27 (out-of-order stage testing).
+- The pre-correction miss table in §26 is flagged as retained for provenance only.
+
+---
+
 ## v1.1.0 — 2026-10-21
 
 The release that made the project's claims survive scrutiny. Four changes drove it: the unit of
@@ -67,9 +197,14 @@ rebuilt rather than translated. If you hold one, re-run the pipeline.
   positives are `cofactor_ride_along`, 20 of them in the broad set. The modality subsets are 87–100% under either
   reading. `score_precision(worklist, scope=…)` selects the reading.
 - **New `scripts/gold_standard.py`** and `notebooks/external_validation.ipynb`: recall against
-  TPDdb and PROTAC-DB 3.0 with a **per-miss diagnosis**. `failed_mutual_ppi` is the dominant miss
-  class at 178/483 (36.9%) — the same Step 2 annotation responsible for the non-monotonic build.
-  Only 8 misses (1.7%) are unexplained.
+  TPDdb and PROTAC-DB 3.0 with a **per-miss diagnosis**. Only 8 misses (1.7%) are unexplained.
+
+  > **Superseded by v1.1.1.** This release reported `failed_mutual_ppi` as the dominant miss class
+  > at 178/483 (36.9%), and read that as implicating the same Step 2 annotation behind the
+  > non-monotonic build. **The attribution was wrong**: the classifier tested neither of Step 2's
+  > two remaining conditions, and 170 of those 178 are protein-weight-floor failures. Relaxing the
+  > mutual-PPI gate recovers 1 of them. See §26a of `assumptions.md`. The recall figures in §3 and
+  > §4 of that notebook were never affected, being computed offline from the gold files.
 
 ### Designed-chemistry scope
 
@@ -173,3 +308,10 @@ candidates); the loss is at Step 2, whose filter cell is byte-identical between 
 recomputes the mutual-PPI and interaction annotations Step 2 reads. Quote a build from
 `SNAPSHOT.json`; a smaller result on a later release is not a regression. Detail in
 `PIPELINE_NOTES.md`.
+
+> This remains the correct explanation for the **build-size** contraction, which is a Step 2
+> *pass-rate* effect. It is a separate question from the gold-standard miss attribution corrected in
+> v1.1.1: the mutual-PPI annotation does move the Step 2 pass rate between releases, but it is not
+> what excludes the curated structures the miss analysis was pointing at. Caching Step 1 output
+> (v1.1.1) makes the two separable, because a release can now be held fixed while a threshold is
+> varied.

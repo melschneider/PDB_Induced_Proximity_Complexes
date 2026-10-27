@@ -473,12 +473,12 @@ The global `session` (Step 4) uses `HTTPAdapter` with `Retry(total=7, backoff_fa
 | Parameter | Value | Variable name | Where used |
 |-----------|-------|---------------|-----------|
 | Min ligand MW for candidate selection | 150 Da | hardcoded in Step 2 | `filter_by_sharedligand_mw_ppi_loi` |
-| Min protein weight | 2000 Da | hardcoded in Step 2 | `filter_by_sharedligand_mw_ppi_loi` |
+| Min protein weight | 2000 Da | hardcoded in Step 2 | `filter_by_sharedligand_mw_ppi_loi`. **Applied to BOTH partners of a candidate pair.** Measured as the largest single recall cost in the pipeline: it accounts for 170 of the 178 curated structures previously attributed to `failed_mutual_ppi`, and excludes peptide-client glue complexes — 14-3-3/fusicoccin and auxin/TIR1 — by construction. A scope choice, not a defect, but a consequential one. See §26a. |
 | Min residue contacts (API pass) | 1 | `min_residues=1` | Step 4, → `df_final` |
 | Min residue contacts (strict dataset) | 2 | `MIN_RESIDUE_CONTACTS` | Step 6.1, → `df_final_minres` (no API call) |
 | Ligand PDB frequency — less restrictive | 500 | `lig_freq_threshold_500` | Step 6.1 |
 | Ligand PDB frequency — more restrictive | 60 | `lig_freq_threshold_60` | Step 6.1, used for `df_mglue`/`df_protac` (`df_bivalent`)/`df_mhook`; also the frequency term of the scope rule (§19b) |
-| Molecular glue MW range | 200–700 Da | `mglue_range = (200, 700)` | Step 6.1, → `df_mglue` |
+| Molecular glue MW range | 200–700 Da | `mglue_range = (200, 700)` | Step 6.1, → `df_mglue`. **The 200 Da lower bound is inconsistent with the 150 Da floor used at Steps 1 and 2**, and it independently excludes auxin (indole-3-acetic acid, 175 Da) from `df_mglue` even when the entry reaches `df_final_all`. Both thresholds would need revisiting together. See §26a. |
 | Bivalent molecule MW range | 700–1700 Da | `protac_range = (700, 1700)` | Step 6.1, → `df_protac` (saved as `df_bivalent`); UPS-filtered subset is `df_protac_ubipathway`. Variable name kept as `protac_range` internally — see §11h. |
 | Molecular hook MW range | 200–1700 Da | `mhook_range = (200, 1700)` | Step 6.1, → `df_mhook` (applied to `df_freq60_covalent`, not the below-threshold stream — see §11i) |
 | Strong single-residue rescue: π-type interaction types | `{"aromatic","FT","ET","OT","CARBONPI","DONORPI","AMIDERING"}` | `PI_ITYPES` | Step 6.1, `row_has_strong_single_residue_interaction` |
@@ -956,6 +956,27 @@ The analysis notebooks are written to read as *narrative + charts*, with the imp
 24. **The build is not monotonic in PDB growth.** A later PDB release can yield *fewer* validated entries, with no code change: 9,265 → 8,234 across one week. Never quote "the current PDB" — quote `SNAPSHOT.json`. §27a.
 
 25. **A printed header is not a column name.** `cluster_stats.format_results()` prints the Benjamini-Hochberg column under the header `p_adj`, but `ComparisonFamily.finalize()` names it **`p_adj_bh`**. Two figure cells read `res_area["p_adj"]` and `res_asym["p_adj"]`, copied from the printed output, and Figure 4 died on `KeyError: 'p_adj'` — in an *annotation*, after every panel had already been drawn. The full column set is `n_a_clusters`, `n_b_clusters`, `median_a`, `median_b`, `rank_biserial_r`, `magnitude`, `p_raw`, **`p_adj_bh`**, `significant_adj`, `n_shared_clusters`, `p_paired_shared`, `n_a_entries`, `n_b_entries`, `r_per_entry`, `p_per_entry`. Both figure sites now wrap the lookup in `try/except`, because **a figure cell should never be the thing that stops a run**: losing an annotation is a far better failure than losing the figure.
+
+26. **A string sentinel defeats an `or 0` guard, and `float()` on it raises.** Step 2 stores
+    `protein_entity_to_weight[entity_id] = entity.get("entity_weight", "Unknown")` and then calls
+    `float(...)` on it. `float("Unknown")` raises `ValueError`, and the obvious guard
+    `float(x or 0)` does **not** help, because a non-empty string is truthy — `"Unknown" or 0` is
+    `"Unknown"`. This is Gotcha 18's problem with a different sentinel: `NaN` is truthy, and so is
+    `"Unknown"`. It has never fired because every entry reaching the comparison happens to carry a
+    numeric weight — measured on the v1.1 build, all 355 protein entities across the 170
+    weight-floor misses are `float` — which is luck rather than design, and becomes less likely if
+    peptide entities are ever admitted. Use `pd.to_numeric(value, errors="coerce")` and decide the
+    fallback explicitly: `0.0`, so that an unknown weight cannot be *shown* to clear a floor and
+    the pair is rejected rather than admitted on missing evidence. Fixed in v1.1.1 (pipeline cell
+    17, `_entity_weight`).
+
+27. **A miss classifier that tests conditions out of pipeline order produces a confident wrong
+    answer.** `classify_miss` reported `failed_mutual_ppi` for 178 of 483 curated structures, the
+    largest miss class; relaxing that gate recovers **1** of them. It tested neither of Step 2's
+    two remaining conditions, so structures failing either fell through to the mutual-PPI check,
+    and it tested Step 1 second-to-last and Step 4 before Step 2. A structure must be attributed to
+    the **first** stage that rejects it, because relaxing a late condition cannot recover something
+    an early one already discarded. Fixed in v1.1.1; see §26a.
 ---
 
 ## 17. Per-Site Frame Construction and the Ride-Along Ligand Filters
@@ -1958,16 +1979,88 @@ breakdown below is reportable. Shares are of the 483-structure union:
 | outside_structural_prefilter | 1 | 0.2% |
 | **unexplained** | **8** | **1.7%** |
 
+> **The table above is the PRE-CORRECTION attribution, retained for provenance only.**
+> `failed_mutual_ppi = 178` is known to be wrong: 170 of those are
+> `protein_below_weight_floor`, 5 are `outside_weight_window`, 1 is `not_a_ternary_candidate`, and
+> 2 pass Step 2 entirely. Re-run `external_validation.ipynb` for the corrected breakdown, which is
+> exported to `outputs/external_validation_miss_summary.csv`. See §26a.
+
 Rolled up: 290 (60.0%) recovered or correctly excluded, 185 (38.3%) excluded by a documented scope
 choice, 8 (1.7%) candidate pipeline gaps — `2ovm`, `6hmt`, `6hn2`, `6n4n`, `6vcb`, `7te8`, `8b2i`,
 `8b5p`, all from the PROTAC-DB glue set. Exported to
 `outputs/external_validation_miss_analysis.csv`.
 
-**`failed_mutual_ppi` dominating is the substantive result**, because it is the same recomputed
-annotation behind §27a's non-monotonic build. One upstream field accounts for both the largest miss
-class and an 11% contraction between consecutive releases. It also names the highest-value change
-available: a bridging claim confirmed at instance level does not need Step 2's mutual-PPI
-requirement, and relaxing it is the first thing to test.
+### 26a. `failed_mutual_ppi` was a misattribution — corrected in v1.1.1
+
+The paragraph that stood here read the dominance of `failed_mutual_ppi` as a substantive result and
+named relaxing the mutual-PPI requirement as "the highest-value change available". **That was
+tested on 2026-10-26 and it is wrong.** Measured offline against the Step 2 filter, with no API
+calls:
+
+| measurement | result |
+|---|---|
+| Step 2 entries, mutual PPI required | 11,637 |
+| Step 2 entries, mutual PPI relaxed | 13,209 (+13.5%, 1,572 gained) |
+| of the 178 `failed_mutual_ppi` structures, recovered by relaxing it | **1** |
+| of the 178, present in Step 1 output | **178 — all of them** |
+| of the 178, rejected by Step 2's **protein-weight floor** | **170** |
+| of the 178, rejected by the ligand-weight floor | 5 |
+| of the 178, fewer than two protein entities | 1 |
+| of the 178, passing Step 2 entirely | 2 |
+
+The cause was `classify_miss`, which tested **neither** of Step 2's two remaining conditions — the
+entity-level ligand-sharing test, nor the 2000 Da protein-weight floor applied to both partners. A
+structure failing either fell through to the `mutual_ppi` check and was labelled there. Three
+further defects in the same classifier:
+
+1. **Test order did not follow pipeline order.** `outside_structural_prefilter` (a Step 1
+   condition) was tested second-to-last and `no_bridging_instance` (Step 4) before the Step 2
+   conditions. A structure is now attributed to the **first** stage that rejects it, which is the
+   only attribution that supports a decision: relaxing a Step 4 condition cannot recover a
+   structure Step 2 already discarded.
+2. **`in_structural_baseline` was never Step 1.** It was fed from `keyword_search_comparison`'s
+   `BASE_FQ`, which differs from the pipeline's Step 1 `FILTERS` in at least two clauses
+   (`compound_weight` 150–1700 vs 200–1700; `assembly_form` `hetero OR homo` vs `hetero` only), so
+   Step 1 was never actually tested — only 1 of 483 structures was ever assigned to that class. The
+   pipeline now exports `outputs/step1_pdb_ids.json` and the classifier takes `in_step1`.
+3. **The mutual-PPI test was pooled, not per-pair.** It intersected accessions across every protein
+   entity in the entry and read `uniprot_accession`, where Step 2 requires a specific pair to
+   annotate each other and reads `uniprot_id`. `failed_mutual_ppi` is now returned only from
+   `mutual_ppi_pairwise`.
+
+**This is the third time this diagnostic has mislabelled a miss class**, and the symptom was
+identical each time: a plausible-looking breakdown with no error raised. The classifier now declares
+the pipeline stage of every class (`PIPELINE_STAGE`) and returns `undiagnosed_step1` /
+`undiagnosed_step2` rather than guessing when the evidence for a stage is absent, so a missing
+diagnostic field is visible instead of being absorbed by the next test down.
+`tests/test_gold_standard_miss_classes.py` pins all of it (27 tests).
+
+**What the corrected breakdown changes, and what it does not.** The roll-up is robust — the 178
+redistribute almost entirely *within* the scope-choice bucket, so "≈60% recovered or correctly
+excluded, ≈38% excluded by a documented scope choice" survives. What changes is *which* scope
+choice, and that changes the conclusion completely: the adjustable threshold costing the most recall
+is the peptide floor, not the PPI gate. **Quote the stage breakdown, not the roll-up alone** — a
+reader who sees an unchanged percentage would otherwise reasonably conclude that nothing had
+changed.
+
+**The highest-value change available is therefore the protein-weight floor**, and it is an
+*asymmetric* floor rather than a lower one: induced proximity needs one substantial protein, and the
+other partner may legitimately be a peptide. The 170 excluded structures decluster to **14
+independent systems, 12 of them 14-3-3 complexes** (14-3-3σ with ERα, RELA, TASK-3, RAF1, ESRRG,
+FOXO1 …), plus auxin/TIR1. Two systems alone account for 132 of the 170 structures, so any statement
+about what relaxing the floor would "add" must be made on the independent-system unit (§25b). The
+design is scoped in `claude/v1.2_design_notes.md` §2.1.
+
+**Scope disclosure.** Until that floor changes, the database contains **no 14-3-3 molecular glue
+complex and no auxin/TIR1 structure** — the two canonical natural molecular glues. That belongs in
+the manuscript's Limitations regardless of whether the threshold moves, and it is a cleaner
+limitation to state than a recall percentage because it names a specific, well-characterised
+chemistry.
+
+**The mutual-PPI gate remains defensible on conceptual grounds** — a bivalent degrader holds its two
+proteins apart by design, so requiring a mutual-PPI annotation is structurally biased against the
+modality the resource is named for, and the field is the one PDBe recomputes between releases
+(§27a). But it is a +13.5% scope change worth one curated structure, so it is no longer urgent.
 
 **Always quote recall with this breakdown.** A bare 39.3% reads as "61% missed"; the unexplained
 share is 1.7%.

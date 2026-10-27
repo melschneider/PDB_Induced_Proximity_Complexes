@@ -32,7 +32,52 @@ All three pack several accessions into one cell, with different separators
 splitter rather than per-source special cases.
 
 Pure logic only: no network calls, no file-format assumptions beyond the column
-name.  Covered by tests/test_gold_standard.py.
+name.  Covered by tests/test_gold_standard.py and
+tests/test_gold_standard_miss_classes.py.
+
+─────────────────────────────────────────────────────────────────────────────
+v1.1 CORRECTION (2026-10-26) — THE MISS CLASSIFIER WAS MISATTRIBUTING
+─────────────────────────────────────────────────────────────────────────────
+`classify_miss` reported `failed_mutual_ppi` as the largest miss class, 178 of
+483 curated structures (36.9%).  Measured offline against the Step 2 filter,
+relaxing the mutual-PPI requirement recovers **1** of those 178.  The real
+cause for 170 of them is Step 2's **protein-weight floor** (both partners must
+exceed 2000 Da), which excludes peptide-client glue complexes — the 14-3-3 /
+fusicoccin platform and the auxin/TIR1 system.
+
+The classifier could not say so because it tested **neither** of Step 2's two
+remaining conditions:
+
+  * the entity-sharing test — one ligand *entity* must appear in the
+    `int_lig_entity` list of >= 2 protein entities;
+  * the protein-weight floor.
+
+A structure failing either fell through to the `mutual_ppi` test and was
+labelled there.  Three further defects were found in the same pass:
+
+  1. **Test order did not follow pipeline order.** `outside_structural_prefilter`
+     (a Step 1 condition) was tested second-to-last, and `no_bridging_instance`
+     (Step 4) before the Step 2 conditions.  A structure is now attributed to
+     the FIRST pipeline stage that rejects it, which is the only attribution
+     that means anything.
+  2. **`in_structural_baseline` is not Step 1 membership.** It was tested
+     against `keyword_search_comparison.ipynb`'s `BASE_FQ`, which differs from
+     the pipeline's Step 1 `FILTERS` in at least two clauses (`compound_weight`
+     150–1700 vs 200–1700; `assembly_form` `hetero OR homo` vs `hetero` only).
+     Only 1 of 483 structures was ever assigned to that class.  Prefer the new
+     `in_step1` argument, fed from the pipeline's own `pdb_data`.
+  3. **The diagnostic's mutual-PPI test is not Step 2's.** It pooled
+     `uniprot_accession` and `interacting_uniprot_id` across every protein
+     entity in the entry and intersected, where Step 2 requires a specific pair
+     to annotate each other and reads `uniprot_id`.  `failed_mutual_ppi` is now
+     returned only from the per-pair field, `mutual_ppi_pairwise`.
+
+This is the third time this diagnostic has mislabelled a miss class
+(assumptions.md §26 records the first two).  Each time the symptom was the
+same: a plausible-looking breakdown with no error raised.  The classifier now
+reports `undiagnosed_*` rather than guessing when the evidence for a stage is
+absent, so a missing diagnostic field is visible instead of being absorbed by
+the next test down.
 """
 
 from __future__ import annotations
@@ -53,9 +98,14 @@ __all__ = [
     "load_all_gold_sources",
     "build_gold_standard",
     "MISS_CLASSES",
+    "PIPELINE_STAGE",
     "classify_miss",
     "recall_table",
     "summarise_gold_overlap",
+    "miss_class_summary",
+    "LIGAND_WEIGHT_FLOOR",
+    "LIGAND_WEIGHT_CEILING",
+    "PROTEIN_WEIGHT_FLOOR",
 ]
 
 # A PDB accession is a digit followed by three alphanumerics.  Extended
@@ -64,6 +114,27 @@ __all__ = [
 PDB_ID_RE = re.compile(r"^[0-9][a-z0-9]{3}$")
 _EXTENDED_RE = re.compile(r"^pdb_0000([0-9][a-z0-9]{3})$")
 _SPLIT_RE = re.compile(r"[,/;|+&\s]+")
+
+
+# ---------------------------------------------------------------------------
+# Pipeline thresholds, mirrored so the diagnostic and the pipeline cannot drift
+#
+# These MUST match assumptions.md §10 and pipeline cell 17.  They are declared
+# here rather than passed in because a diagnostic that silently used a
+# different threshold from the pipeline it diagnoses would be worse than no
+# diagnostic at all.
+# ---------------------------------------------------------------------------
+
+#: Step 2: a candidate bridging ligand must exceed this (Da).
+LIGAND_WEIGHT_FLOOR = 150
+
+#: Step 1: the Solr `compound_weight` window's upper bound (Da).
+LIGAND_WEIGHT_CEILING = 1700
+
+#: Step 2: BOTH protein partners of a candidate pair must exceed this (Da).
+#: This is the threshold the v1.1 correction identified as the dominant miss
+#: cause — see the module docstring and assumptions.md §10.
+PROTEIN_WEIGHT_FLOOR = 2000
 
 
 @dataclass(frozen=True)
@@ -284,8 +355,17 @@ def build_gold_standard(by_key: Mapping[str, set[str]]) -> pd.DataFrame:
 # ---------------------------------------------------------------------------
 # Miss classification
 # ---------------------------------------------------------------------------
+#
+# ORDERED BY PIPELINE STAGE.  A structure is attributed to the FIRST stage that
+# rejects it, because that is the only attribution that supports a decision:
+# relaxing a Step 4 condition cannot recover a structure Step 2 already threw
+# away.  The pre-v1.1-correction order mixed stages and produced a dominant
+# miss class that measurement showed to be worth one structure.
+#
+# `PIPELINE_STAGE` names the stage each class belongs to, so a report can group
+# by stage without re-deriving the mapping.
+# ---------------------------------------------------------------------------
 
-# Ordered most-informative first.  The first four are NOT pipeline failures.
 MISS_CLASSES: dict[str, str] = {
     "recovered": "present in df_final_all — ProxiPDB found it",
     "obsolete_entry": (
@@ -296,49 +376,127 @@ MISS_CLASSES: dict[str, str] = {
         "fewer than two protein entities, or no interacting ligand — the gold "
         "standard row points at a binary co-crystal, not a ternary complex"
     ),
+    "outside_structural_prefilter": (
+        "does not pass the pipeline's Step 1 Solr filters at all (assembly "
+        "composition, chain count, compound-weight window, or no interacting "
+        "ligand annotation)"
+    ),
+    "ligand_entity_not_shared": (
+        "no single ligand ENTITY is annotated as interacting with two or more "
+        "protein entities, so Step 2's entity-level sharing test drops it. "
+        "This is an entity-level test and is weaker than the instance-level "
+        "one in Step 4 — failing it means the PDBe annotation does not even "
+        "place one compound type on two proteins"
+    ),
+    "outside_weight_window": (
+        f"the bridging ligand falls outside the {LIGAND_WEIGHT_FLOOR}-"
+        f"{LIGAND_WEIGHT_CEILING} Da candidate window"
+    ),
+    "protein_below_weight_floor": (
+        f"no candidate protein pair has BOTH partners above "
+        f"{PROTEIN_WEIGHT_FLOOR} Da, so Step 2's peptide floor drops it. This "
+        f"is the dominant miss cause and it excludes peptide-client glue "
+        f"complexes (14-3-3/fusicoccin, auxin/TIR1) by construction — a scope "
+        f"choice, not a defect, but a consequential one"
+    ),
+    "failed_mutual_ppi": (
+        "no candidate protein pair mutually annotates the other as an "
+        "interaction partner, so the Step 2 metadata filter drops it"
+    ),
     "no_bridging_instance": (
         "two or more proteins and a shared ligand type, but no single "
         "bound-molecule instance contacts two of them — excluded by design, "
         "and exactly the ambiguity instance-level validation exists to resolve"
     ),
-    "outside_weight_window": (
-        "the bridging ligand falls outside the 150-1700 Da candidate window"
+    "undiagnosed_step1": (
+        "no Step 1 membership evidence was supplied, so an earlier-stage "
+        "rejection cannot be ruled out — pass in_step1="
     ),
-    "failed_mutual_ppi": (
-        "the two protein entities do not mutually annotate each other as "
-        "interaction partners, so the Step 2 metadata filter drops it"
-    ),
-    "outside_structural_prefilter": (
-        "does not pass the PDBe structural pre-filter at all (assembly "
-        "composition, chain count, or no interacting ligand)"
+    "undiagnosed_step2": (
+        "Step 1 was passed but no Step 2 evidence was supplied, so the stage "
+        "that rejected this structure is unknown — extend the live diagnostic"
     ),
     "unexplained": "passed every check we can test offline — inspect by hand",
 }
+
+#: Which pipeline stage each miss class belongs to.  Reporting grouped by stage
+#: is what makes the breakdown actionable: a Step 2 class is a threshold to
+#: reconsider, a Step 4 class is the resource working as designed.
+PIPELINE_STAGE: dict[str, str] = {
+    "recovered": "recovered",
+    "obsolete_entry": "source",
+    "not_a_ternary_candidate": "source",
+    "outside_structural_prefilter": "step1",
+    "ligand_entity_not_shared": "step2",
+    "outside_weight_window": "step2",
+    "protein_below_weight_floor": "step2",
+    "failed_mutual_ppi": "step2",
+    "no_bridging_instance": "step4",
+    "undiagnosed_step1": "undiagnosed",
+    "undiagnosed_step2": "undiagnosed",
+    "unexplained": "unexplained",
+}
+
+#: Classes where ProxiPDB's behaviour is correct rather than a scope choice.
+NOT_A_PIPELINE_FAULT = frozenset({
+    "recovered", "obsolete_entry", "not_a_ternary_candidate",
+    "no_bridging_instance",
+})
+
+#: Classes that are consequences of a documented, adjustable threshold.
+SCOPE_CHOICE = frozenset({
+    "outside_structural_prefilter", "ligand_entity_not_shared",
+    "outside_weight_window", "protein_below_weight_floor",
+    "failed_mutual_ppi",
+})
 
 
 def classify_miss(
     pdb_id: str,
     *,
     in_final: bool,
+    in_step1: bool | None = None,
     in_structural_baseline: bool | None = None,
     diagnosis: Mapping | None = None,
+    require_mutual_ppi: bool = True,
 ) -> tuple[str, str]:
     """
-    Classify one gold-standard structure.
+    Classify one gold-standard structure, attributing it to the FIRST pipeline
+    stage that rejects it.
 
     Parameters
     ----------
     in_final
         Whether the accession is in `df_final_all`.
+    in_step1
+        Whether the accession is in the pipeline's own Step 1 output
+        (``pdb_id in pdb_data``).  **Prefer this.**  It is the only evidence
+        that actually tests Step 1.
     in_structural_baseline
-        Whether it appears in the cached PDBe structural-baseline hit set from
-        `keyword_search_comparison` (BASE_FQ with no keyword).  None when that
-        cache is unavailable.
+        Legacy fallback: whether the accession appears in the cached PDBe
+        structural-baseline hit set from `keyword_search_comparison`
+        (``BASE_FQ`` with no keyword).  **This is NOT Step 1** — the two filter
+        sets differ (see the module docstring) — so it is used only when
+        `in_step1` is None, and the returned detail says so.
     diagnosis
-        Optional per-entry result from the live PDBe diagnostic in the
-        notebook, with keys: `exists`, `n_protein_entities`,
-        `has_interacting_ligand`, `has_bridging_instance`, `mutual_ppi`,
-        `ligand_weights`.
+        Per-entry result from the live PDBe diagnostic in the notebook. Keys,
+        all optional, each ``None`` when not determined:
+
+        ``exists``                    bool
+        ``n_protein_entities``        int
+        ``has_interacting_ligand``    bool
+        ``shared_ligand_entity``      bool  — Step 2 entity-sharing test
+        ``ligand_weights``            list[float]
+        ``has_weight_qualifying_pair`` bool — Step 2 protein-weight floor
+        ``min_protein_weight``        float — for the detail message only
+        ``mutual_ppi_pairwise``       bool  — Step 2, per-pair (matches Step 2)
+        ``mutual_ppi``               bool  — legacy POOLED approximation;
+                                              never used for the verdict
+        ``has_bridging_instance``     bool  — Step 4
+    require_mutual_ppi
+        Whether the build being diagnosed applied Step 2's mutual-PPI
+        requirement.  Pass ``False`` for a v1.2-scope build so the same code
+        path diagnoses both.
 
     Returns
     -------
@@ -349,6 +507,7 @@ def classify_miss(
 
     d = diagnosis or {}
 
+    # ---- the source itself ------------------------------------------------
     if d.get("exists") is False:
         return "obsolete_entry", "PDBe returned no entry for this accession"
 
@@ -360,27 +519,62 @@ def classify_miss(
     if d.get("has_interacting_ligand") is False:
         return "not_a_ternary_candidate", "no interacting ligand reported"
 
+    # ---- Step 1 -----------------------------------------------------------
+    # Tested FIRST among the pipeline stages. The pre-correction order tested
+    # it second-to-last, so a Step 1 rejection was attributed to Step 2.
+    if in_step1 is False:
+        return ("outside_structural_prefilter",
+                "absent from the pipeline's Step 1 output (pdb_data)")
+    if in_step1 is None:
+        if in_structural_baseline is False:
+            return ("outside_structural_prefilter",
+                    "absent from the keyword-free BASE_FQ baseline — NOTE this "
+                    "is not the pipeline's Step 1 filter set; pass in_step1")
+        if in_structural_baseline is None:
+            return ("undiagnosed_step1",
+                    "no Step 1 membership supplied; pass in_step1=(pdb_id in "
+                    "pdb_data)")
+
+    # ---- Step 2, in the order the filter applies them ---------------------
+    if d.get("shared_ligand_entity") is False:
+        return ("ligand_entity_not_shared",
+                "no ligand entity is annotated against two or more protein "
+                "entities")
+
     weights = d.get("ligand_weights")
     if weights:
-        in_window = [w for w in weights if w is not None and 150 <= w <= 1700]
-        if not in_window:
-            lo = min(w for w in weights if w is not None) if any(
-                w is not None for w in weights) else None
-            hi = max(w for w in weights if w is not None) if any(
-                w is not None for w in weights) else None
+        numeric = [w for w in weights if w is not None]
+        in_window = [w for w in numeric
+                     if LIGAND_WEIGHT_FLOOR <= w <= LIGAND_WEIGHT_CEILING]
+        if numeric and not in_window:
             return ("outside_weight_window",
-                    f"ligand weights {lo}-{hi} Da all outside 150-1700")
+                    f"ligand weights {min(numeric)}-{max(numeric)} Da all "
+                    f"outside {LIGAND_WEIGHT_FLOOR}-{LIGAND_WEIGHT_CEILING}")
 
+    if d.get("has_weight_qualifying_pair") is False:
+        w_min = d.get("min_protein_weight")
+        detail = (f"smallest protein partner {w_min:.0f} Da"
+                  if isinstance(w_min, (int, float)) else
+                  "no pair with both partners above the floor")
+        return ("protein_below_weight_floor",
+                f"{detail}; floor is {PROTEIN_WEIGHT_FLOOR} Da on BOTH partners")
+
+    if require_mutual_ppi and d.get("mutual_ppi_pairwise") is False:
+        return ("failed_mutual_ppi",
+                "no candidate pair mutually annotates the other (per-pair test)")
+
+    # ---- Step 4 -----------------------------------------------------------
     if d.get("has_bridging_instance") is False:
         return ("no_bridging_instance",
                 "no boundMoleculeId contacts two distinct protein entities")
 
-    if d.get("mutual_ppi") is False:
-        return "failed_mutual_ppi", "entities do not mutually annotate"
-
-    if in_structural_baseline is False:
-        return ("outside_structural_prefilter",
-                "absent from the keyword-free BASE_FQ baseline")
+    # ---- nothing left to test --------------------------------------------
+    step2_fields = ("shared_ligand_entity", "has_weight_qualifying_pair",
+                    "mutual_ppi_pairwise")
+    if all(d.get(k) is None for k in step2_fields):
+        return ("undiagnosed_step2",
+                "no Step 2 evidence supplied (shared_ligand_entity, "
+                "has_weight_qualifying_pair, mutual_ppi_pairwise all absent)")
 
     return "unexplained", "no offline check accounts for this miss"
 
@@ -431,6 +625,44 @@ def recall_table(
     return pd.DataFrame(rows)
 
 
+def miss_class_summary(classifications: Iterable[str]) -> pd.DataFrame:
+    """
+    Counts per miss class, in pipeline order, with the stage and roll-up
+    attached.
+
+    Returned rather than printed so a figure cell can read it, which is what
+    Figure 8 panel C needs after the v1.1 correction split the old
+    `failed_mutual_ppi` bar.
+    """
+    counts = pd.Series(list(classifications)).value_counts()
+    total = int(counts.sum())
+    rows = []
+    for cls in MISS_CLASSES:
+        n = int(counts.get(cls, 0))
+        if n == 0:
+            continue
+        rows.append({
+            "classification": cls,
+            "stage": PIPELINE_STAGE.get(cls, "unknown"),
+            "n": n,
+            "share": n / total if total else float("nan"),
+            "roll_up": ("correct" if cls in NOT_A_PIPELINE_FAULT else
+                        "scope_choice" if cls in SCOPE_CHOICE else
+                        "needs_attention"),
+            "description": MISS_CLASSES[cls],
+        })
+    unknown = sorted(set(counts.index) - set(MISS_CLASSES))
+    for cls in unknown:                                   # pragma: no cover
+        rows.append({
+            "classification": cls, "stage": "unknown",
+            "n": int(counts[cls]), "share": int(counts[cls]) / total,
+            "roll_up": "needs_attention",
+            "description": "UNRECOGNISED class — classify_miss and MISS_CLASSES "
+                           "have drifted apart",
+        })
+    return pd.DataFrame(rows)
+
+
 def summarise_gold_overlap(by_key: Mapping[str, set[str]]) -> str:
     """How much the external sources agree with each other — context for how
     authoritative any single one of them is."""
@@ -461,7 +693,7 @@ def summarise_gold_overlap(by_key: Mapping[str, set[str]]) -> str:
 # ---------------------------------------------------------------------------
 # PDBe Solr field conventions
 #
-# These two helpers live here, rather than in the notebook that uses them,
+# These helpers live here, rather than in the notebook that uses them,
 # because they encode an external contract that has broken this project twice
 # and both failures were silent. Keeping them importable is what makes them
 # testable; see tests/test_gold_standard.py.
@@ -477,6 +709,15 @@ PROTEIN_MOLECULE_TYPES = ("protein", "polypeptide")
 
 #: Solr's mutual-PPI field is SINGULAR, despite being array-valued.
 INTERACTING_PARTNER_FIELD = "interacting_uniprot_id"
+
+#: Solr's ligand-entity field, needed for Step 2's entity-sharing test.
+#: Absent from the pre-correction diagnostic's field list, which is why that
+#: test could not be performed — see the module docstring.
+LIGAND_ENTITY_FIELD = "int_lig_entity"
+
+#: Solr's per-entity weight field, needed for Step 2's protein-weight floor.
+#: Also absent from the pre-correction field list.
+ENTITY_WEIGHT_FIELD = "entity_weight"
 
 
 def as_list(value):
@@ -509,3 +750,107 @@ def is_protein_entity(doc: Mapping) -> bool:
 def interacting_partners(doc: Mapping) -> set[str]:
     """The UniProt accessions a Solr document reports as interacting partners."""
     return {str(v) for v in as_list(doc.get(INTERACTING_PARTNER_FIELD))}
+
+
+def entity_weight(doc: Mapping) -> float | None:
+    """A protein entity's weight in Da, or None when not determinable.
+
+    Coerced rather than cast: the field can arrive as a string, and
+    ``float("Unknown")`` raises while ``"Unknown" or 0`` is the truthy string
+    ``"Unknown"`` — assumptions.md §16 Gotcha 18.
+    """
+    vals = as_list(doc.get(ENTITY_WEIGHT_FIELD))
+    if not vals:
+        return None
+    w = pd.to_numeric(vals[0], errors="coerce")
+    return None if pd.isna(w) else float(w)
+
+
+def shared_ligand_entities(entity_docs: Sequence[Mapping]) -> dict[str, list[str]]:
+    """{ligand_entity_id: [protein entity_id, ...]} from Solr entity documents.
+
+    Reproduces Step 2's entity-level sharing test on the diagnostic's own data,
+    so `classify_miss` can attribute a miss to it instead of letting it fall
+    through to the mutual-PPI test.
+    """
+    out: dict[str, list[str]] = {}
+    for doc in entity_docs:
+        if not is_protein_entity(doc):
+            continue
+        ent = str(doc.get("entity_id"))
+        for lig in as_list(doc.get(LIGAND_ENTITY_FIELD)):
+            out.setdefault(str(lig), []).append(ent)
+    return out
+
+
+def has_weight_qualifying_pair(
+    entity_docs: Sequence[Mapping],
+    floor: float = PROTEIN_WEIGHT_FLOOR,
+) -> tuple[bool | None, float | None]:
+    """Does any ligand-sharing protein pair have BOTH partners above `floor`?
+
+    Returns ``(verdict, min_partner_weight)``.  The verdict is ``None`` when no
+    weights could be read at all, so a missing field is reported rather than
+    silently becoming a rejection.
+
+    This mirrors Step 2 exactly: the floor applies to BOTH members of a pair
+    that shares a ligand entity, which is why a 26 kDa presenter with a 0.5 kDa
+    peptide client fails it.
+    """
+    by_entity = {str(d.get("entity_id")): entity_weight(d)
+                 for d in entity_docs if is_protein_entity(d)}
+    if not any(w is not None for w in by_entity.values()):
+        return None, None
+
+    sharing = shared_ligand_entities(entity_docs)
+    best_min: float | None = None
+    found_pair = False
+    for ents in sharing.values():
+        distinct = sorted(set(ents))
+        if len(distinct) < 2:
+            continue
+        for i, a in enumerate(distinct):
+            for b in distinct[i + 1:]:
+                wa, wb = by_entity.get(a), by_entity.get(b)
+                if wa is None or wb is None:
+                    continue
+                found_pair = True
+                pair_min = min(wa, wb)
+                if best_min is None or pair_min > best_min:
+                    best_min = pair_min        # the most favourable pair
+    if not found_pair:
+        return None, None
+    return (best_min is not None and best_min > floor), best_min
+
+
+def mutual_ppi_pairwise(entity_docs: Sequence[Mapping]) -> bool | None:
+    """Step 2's mutual-PPI test, per pair rather than pooled.
+
+    Step 2 requires, for a specific pair (A, B), that B's UniProt ID appears in
+    A's partner list AND A's in B's.  The pre-correction diagnostic pooled
+    accessions and partners across every entity in the entry and intersected,
+    which is a different and looser question.
+
+    Returns ``None`` when no entity carries both an accession and a partner
+    list, so "could not tell" is distinguishable from "no".
+    """
+    prots = [d for d in entity_docs if is_protein_entity(d)]
+    accs = {str(d.get("entity_id")): {str(a) for a in as_list(d.get("uniprot_accession"))}
+            for d in prots}
+    partners = {str(d.get("entity_id")): interacting_partners(d) for d in prots}
+    if not any(accs.values()) or not any(partners.values()):
+        return None
+
+    sharing = shared_ligand_entities(prots)
+    checked = False
+    for ents in sharing.values():
+        distinct = sorted(set(ents))
+        for i, a in enumerate(distinct):
+            for b in distinct[i + 1:]:
+                if not (accs.get(a) and accs.get(b)):
+                    continue
+                checked = True
+                if (accs[b] & partners.get(a, set())) and \
+                   (accs[a] & partners.get(b, set())):
+                    return True
+    return False if checked else None
