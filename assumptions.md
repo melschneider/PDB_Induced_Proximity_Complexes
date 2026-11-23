@@ -8,11 +8,18 @@ carries an explicit numbering-frame suffix. §25 is the authoritative descriptio
 and §17a have been updated to match. A v1.0 build cannot be read with v1.1
 code and raises if a frame carries both generations.
 
+**v1.2 is additive.** It changes what the database *contains* (§32) and adds columns —
+`pair_provenance` (Step 2/2b), `by_entity_ligand_atoms` inside `bm_interaction_profile` (Step 5.5)
+and the `moa_*` mechanism columns (Step 5.5b) — but renames nothing at first. A later v1.2 revision
+re-split the weight-defined glue and bivalent frames by the mechanism call (§11h box, §33e). The
+`df_mglue*` frames became `df_small_glues` / `df_large_glues`; the bivalent frames kept their
+names (§33b).
+
 ---
 
 ## 1. Project Purpose in One Paragraph
 
-A Jupyter-based pipeline that mines the PDB for **induced-proximity ternary complexes** — structures where a single small-molecule ligand physically bridges two distinct protein chains (the core mechanism of molecular glue degraders and PROTACs). The pipeline runs through six sequential steps: broad PDB retrieval → metadata filtering → data wrangling → structural interface validation (the decisive step) → biological annotation & enrichment (eight sub-steps, 5.1–5.8) → dataset subsetting. The master output is `df_final_all` (serialised as both CSV and pickle), from which modality-specific subsets (`df_mglue`, `df_bivalent`, `df_mhook`) and UPS-pathway-filtered variants (`df_mglue_ubipathway`, `df_protac_ubipathway`, `df_mhook_ubipathway`) are derived. `df_bivalent` — not `df_protac` — is the broad (non-pathway-filtered) name for the 700–1700 Da modality, since "PROTAC" already encodes a degradation aim in its name; see §11h.
+A Jupyter-based pipeline that mines the PDB for **induced-proximity ternary complexes** — structures where a single small-molecule ligand physically bridges two distinct protein chains (the core mechanism of molecular glue degraders and PROTACs). The pipeline runs through six sequential steps: broad PDB retrieval → metadata filtering → data wrangling → structural interface validation (the decisive step) → biological annotation & enrichment (eight sub-steps, 5.1–5.8) → dataset subsetting. The master output is `df_final_all` (serialised as both CSV and pickle), from which modality-specific subsets (`df_small_glues`, `df_large_glues`, `df_bivalent`, `df_mhook`) and UPS-pathway-filtered variants (`df_small_glues_ubipathway`, `df_large_glues_ubipathway`, `df_protac_ubipathway`, `df_mhook_ubipathway`) are derived. `df_bivalent` — not a `protac` name — is the broad (non-pathway-filtered) name for the bivalent / ambiguous set above 600 Da, since "PROTAC" already encodes a degradation aim in its name; see §11h.
 
 ---
 
@@ -26,7 +33,6 @@ A Jupyter-based pipeline that mines the PDB for **induced-proximity ternary comp
 │   └── small_molecule_compound_analysis.ipynb
 │   └── binding_site_analysis.ipynb
 │   └── ubiquitination_analysis.ipynb
-│   └── custom_subsetting_examples.ipynb
 │   └── keyword_search_comparison.ipynb
 │   └── external_validation.ipynb             ← new in v1.1 (§26)
 ├── scripts/
@@ -44,6 +50,19 @@ A Jupyter-based pipeline that mines the PDB for **induced-proximity ternary comp
 │   │                                            statistical test in the project — §25b)
 │   ├── designed_chemistry.py                 (the three-term designed-chemistry scope rule,
 │   │                                            including the RDKit SMARTS term — §19b)
+│   ├── partner_scope.py                      (the Step 2 weight floor, UniProt-accession filter and
+│   │                                            partner classification — §32a)
+│   ├── assembly_membership.py                (Step 2b assembly co-membership, keep-on-unknown — §32)
+│   ├── release_cache.py                      (the one release setting and the per-step PDB
+│   │                                            caches — §33)
+│   ├── moa_classifier.py                     (glue-vs-bivalent call from the ligand atoms each
+│   │                                            protein touches, for every bridging compound — §11h, §33e)
+│   ├── modality_sets.py                      (the modality frames the analysis notebooks load:
+│   │                                            glues = small ∪ large, bivalent, hooks — §15b)
+│   ├── moa_analysis.py                       (checks of the mechanism call: size label against
+│   │                                            call, one CCD under different calls — §15b)
+│   ├── uniprot_names.py                      (Step 5.3 entry names kept in
+│   │                                            outputs/uniprot_entry_names.pkl — §33d)
 │   ├── gold_standard.py                      (external gold-standard loading, recall scoring and
 │   │                                            miss classification — §26)
 │   ├── compound_cache.py                     (stable PDBe compound-endpoint retrieval
@@ -83,7 +102,7 @@ A Jupyter-based pipeline that mines the PDB for **induced-proximity ternary comp
 | 3 — Data wrangling | cells 22–34 | above | same df (3 columns added/reformatted) | no change |
 | 4 — Interface validation | cells 35–50 | above | `df_final` (single API pass at `min_residues=1`) | run-dependent |
 | 5 — Annotation (8 sub-steps, 5.1–5.8) | cells 49–104 | `df_final` | `df_final` (columns added in-place); `df_final_with_conservation`, `df_final_with_pisa` (separate, Steps 5.7/5.8) | no change to `df_final` row count |
-| 6 — Subsetting | cells 105–117 | `df_final` | `df_mglue`, `df_bivalent` (saved name; in-memory var is `df_protac`), `df_mhook` + UPS-pathway-filtered variants | varies |
+| 6 — Subsetting | cells 105–117 | `df_final` | `df_small_glues`, `df_large_glues`, `df_bivalent` (saved name; in-memory var is `df_protac`), `df_mhook` + UPS-pathway-filtered variants | varies |
 
 > Entry counts above are illustrative from a prior run and will drift as the PDB grows; treat as approximate and re-derive from the notebook's own printed output, not from this table.
 
@@ -106,7 +125,8 @@ newest deposition year 2026. Quote SNAPSHOT.json, never this table.
 | 5.2 | 54 | P1/P2 role assignment, `bridging_topology` (v1.0: `interaction_type` — §25a) | Yes |
 | 5.3 | 55 | UniProt name mapping | No (informational) |
 | 5.4 | (header mid-cell, at cell 62) | UPS pathway protein set (`ubi_uniprots`/`other_uniprots`) | Yes |
-| 5.5 | 72 | Bound-molecule interaction retrieval (`bm_interaction_profile`) + covalent-bond assessment | **Yes — see critical note below** |
+| 5.5 | 72 | Bound-molecule interaction retrieval (`bm_interaction_profile`, including `by_entity_ligand_atoms`) + covalent-bond assessment | **Yes — see critical note below** |
+| 5.5b | — | Mechanism-of-action call: `moa_call` (glue_like / bivalent_like / ambiguous) and its companion columns for **every** bridging compound, from the ligand atoms each protein touches (§11h, §33e); the separate boolean `size_excluded_bivalency` is checked against it. Placed directly after 5.5 because it consumes that step's output and nothing later; it saves `df_final_all`, so every later frame (`df_final_with_pisa`, `df_final_with_conservation`) inherits the columns | No (but Step 6.1 splits the >600 Da set by it) |
 | 5.6 | 76 | Small molecule compound annotation (5 lookup tables) | No |
 | 5.6b | 85 | Ligand chemical class annotation (ClassyFire + PDBe cofactors + `compound_type`) | No |
 | 5.6c | 88 | Residue-numbering bridge: construct → UniProt maps + validation panel, **and the UniProt-numbered twin of every position column, written onto `df_final`** (§11m, §25d) | No |
@@ -129,23 +149,25 @@ pdb_data (dict)
             ├──→ df_final_minres     (rows passing the threshold, CONTENTS pruned to the surviving contacts)
             │       └─ df_freq500, df_freq60  (ligand-frequency filtered)
             │            └─ df_freq60, minus covalent_pdb_ids
-            │                 ├──→ df_mglue   (filter_by_weight, mglue_range)
-            │                 └──→ df_protac  (filter_by_weight, protac_range) — saved as df_bivalent.csv/.pkl
+            │                 ├──→ df_small_glues   (filter_by_weight, small_glue_range; every moa_call)
+            │                 └──→ df_large         (filter_by_weight, large_compound_range)
+            │                         ├──→ df_large_glues       (moa_call = glue_like, not size-excluded)
+            │                         └──→ df_protac  (moa_call = bivalent_like / ambiguous, not size-excluded) — saved as df_bivalent.csv/.pkl
             │
             └──→ df_below_minres     (remaining rows, returned UNMODIFIED)
                     └─ df_freq500_below, df_freq60_below
                          └─ df_below_noncov = df_freq60_below, minus covalent_pdb_ids
-                              ├──→ df_higher_order_rescued (filter_higher_order, mglue_range)  → merged into df_mglue
+                              ├──→ df_higher_order_rescued (filter_higher_order, small_glue_range)  → merged into df_small_glues
                               └──→ df_below_strong (row_has_strong_single_residue_interaction)
-                                       ├──→ df_strong_glue_rescued   (mglue_range)   → merged into df_mglue
-                                       └──→ df_strong_protac_rescued (protac_range)  → merged into df_protac/df_bivalent
+                                       ├──→ df_strong_glue_rescued   (small_glue_range)   → merged into df_small_glues
+                                       └──→ df_strong_large_rescued (large_compound_range)  → merged into df_large, before the moa split
 
 df_final  ──[row_has_covalent_bond, from Step 5.5]──→ df_covalent (in-memory only, never saved)
     └─ df_freq60_covalent (ligand-frequency filtered)
          └──→ df_mhook (filter_by_weight, mhook_range)
 
-df_mglue, df_protac (df_bivalent), df_mhook
-    └─[Step 6.1, filter_by_uniprot_set]──→ df_mglue_ubipathway, df_protac_ubipathway, df_mhook_ubipathway
+df_small_glues, df_large_glues, df_protac (saved as df_bivalent), df_mhook
+    └─[Step 6.1, filter_by_uniprot_set]──→ df_small_glues_ubipathway, df_large_glues_ubipathway, df_protac_ubipathway, df_mhook_ubipathway
 ```
 
 **Important:** there is only ONE Step 4 API pass, at `min_residues=1` — the broadest threshold. Every stricter residue-contact dataset is re-derived in Step 6.1 from the `residueCounts` column, which already records the residue count of each (protein entity, `boundMoleculeId`) pair. `df_final_minres` is therefore fully annotated, and the old undecorated `df_raw_min2res` frame no longer exists.
@@ -229,8 +251,10 @@ A `boundMoleculeId` looks like `bm1`, `bm2`, `bm3` — short sequential identifi
 |--------|------|-------|
 | `interacting_protein_entities` | list[dict] | List of `{entity_id_A: entity_id_B}` dicts. One dict per validated protein–protein pair. |
 | `interacting_protein_entities_all` | list[str] | Flat deduplicated list of all entity IDs as strings. First-seen order. |
-| `protein_entity_to_chains_all` | dict | `{entity_id_str: struct_asym_id}` for ALL protein entities. |
-| `protein_entity_to_chains_valid_int_only` | dict | Same, only interacting entities. Used by the PISA script (`fetch_pisa_interfaces`, `entity_chains_col` param) to resolve chain IDs. |
+| `protein_entity_to_struct_chains_all` | dict | `{entity_id_str: [struct_asym_id, ...]}` for ALL protein entities. **Label** chain IDs (mmCIF `label_asym_id`). |
+| `protein_entity_to_struct_chains_valid_int_only` | dict | Same, only interacting entities. Used by the PISA script (`fetch_pisa_interfaces`, `entity_chains_col` param), because PISA reports label IDs. |
+| `protein_entity_to_author_chains_all` | dict | `{entity_id_str: [auth_asym_id, ...]}` for ALL protein entities. **Author** chain IDs (mmCIF `auth_asym_id`; Step 1 retrieves them from the index field `chain_id`). Same entity keys and list order as the struct map. |
+| `protein_entity_to_author_chains_valid_int_only` | dict | Same, only interacting entities. Used by Step 5.5 to attach `bound_molecule_interactions` contacts to their entity, because that endpoint reports author IDs. |
 | `protein_entity_to_uniprot_all` | dict | `{entity_id_str: [accession, ...]}` — values are lists. |
 | `protein_entity_to_uniprot_valid_int_only` | dict | Same, only interacting entities. Values are lists. |
 | `protein_entity_to_uniprot_primary_valid_int_only` | dict | `{entity_id_str: accession_str}` — flattened to first accession only (Step 3). This is the canonical lookup used throughout Step 5. |
@@ -273,6 +297,16 @@ A `boundMoleculeId` looks like `bm1`, `bm2`, `bm3` — short sequential identifi
 | `ubi_uniprots` | dict | `{entity_id_str: uniprot_accession}` for entities in UPS. Empty dict if none. |
 | `other_uniprots` | dict | `{entity_id_str: uniprot_accession}` for non-UPS entities. |
 | `bm_interaction_profile` | dict | `{bm_id: profile}` per confirmed bridging bound molecule (Step 5.5). Each **profile**: `by_entity` (`{entity_id_str: {interaction_type: count}}`); `by_entity_residues` (`{entity_id_str: [{author_residue_number, chem_comp_id, chain_id, interaction_types}]}`, interaction types deduplicated per residue); `water_contact_count` (int, HOH-mediated contacts); `unmapped_chains` (list, author chain IDs not resolved to a validated protein entity). `interaction_type` values come from five raw API sub-categories (`atom_atom`, `atom_plane`, `plane_plane`, `group_group`, `group_plane`) flattened together — includes `"covalent"` when a covalent protein–ligand bond is present (see §11i). **`interaction_type` here is an atomic contact type and keeps its name**; `author_residue_number` is the author frame (§25). |
+| `by_entity_ligand_atoms` *(inside each `bm_interaction_profile` profile)* | dict | `{entity_id_str: [ligand_atom_name, ...]}` — the CCD atom names of the bound molecule that this protein's residues touch, read from `begin["atom_names"]`. Water contacts and the ligand's contacts with itself are skipped. The input of `moa_call` (Step 5.5). |
+| `moa_call` | str | `glue_like`, `bivalent_like` or `ambiguous` — made for **every** entry, whatever the weight (Step 5.5b, §11h, §33e). Entry level: decided on the pool of bound molecules that are not size-excluded (all of them if every one is). |
+| `size_excluded_bivalency` | bool | `True` only if every bridging compound of the entry weighs less than `MOA_SIZE_EXCLUSION_DA` (default 600 Da; unknown weight counts as not small). A label beside the call, **not an input to it, and not a value of `moa_call`** (earlier v1.2 builds had it as a call value). A size-excluded entry is expected to be `glue_like`; the others are exceptions (`dataset_analysis.ipynb` §2b). |
+| `moa_basis` | str | Why: `atom_geometry` (rule G1/G2/G3/B1 fired), `secondary_evidence` (five-criterion vote), `inconclusive` (contacts known, question unsettled) or `no_ligand_atoms` (missing data — **not** the same as `inconclusive`). There is no `size_prior` basis any more. |
+| `moa_bm_id` | str | The bound molecule on which the entry-level call rests. |
+| `moa_evidence` | list[str] | The rule that fired and its numbers. |
+| `moa_per_bm` | list[dict] | One record per bridging bound molecule: descriptors, rule or votes, verdict. |
+| `moa_n_bm` | int | Bound molecules classified. |
+| `moa_bm_disagreement` | bool | The entry's bound molecules reached different decided calls. |
+| `pair_provenance` | list[dict] | Step 2/2b: per qualifying (ligand entity, protein pair) — `mutual_ppi`, `min_partner_weight`, `partner_class_a/b`, `partner_is_peptide`, `accession_status_a/b`, `assembly_co_membership` (`True`, or `None` when undeterminable). Verdicts kept as data so a stricter scope is recoverable by filtering (§32). |
 | `compound_fragment_names` | list[str] or dict or None | Sorted fragment names for bridging compound (Step 5.6). `list[str]` for single-CCD rows, `{ccd_code: list[str]}` for multi-CCD. `None` if no data. |
 
 ### PISA protein–protein interface columns (Step 5.7 — optional, separate file `df_final_with_pisa.pkl`)
@@ -325,7 +359,7 @@ On the v1.1 build the protein–ligand layer covered 8,234/8,234 entries (209,28
 - **Pagination:** `start` / `rows` parameters; stops when `docs` is empty
 - **Compression:** `Accept-Encoding: gzip` header enabled
 - **Filters in `FILTERS` constant:** 6 compound conditions
-- **Fields in `FIELDS` constant:** 30+ fields
+- **Fields in `FIELDS` constant:** 30+ fields, including both chain IDs: `struct_asym_id` (label) and `chain_id` (author; stored as `auth_asym_id`, §33c)
 - **Data shape:** One Solr document = one entity within a PDB entry. Entry-level fields repeat across all entity documents for the same PDB ID.
 - **Most fields are arrays, not scalars.** `molecule_type` comes back as `["Polypeptide(L)"]`, not `"Polypeptide(L)"`, and so do `compound_weight`, `interacting_ligands`, `uniprot_accession` and `interacting_uniprot_id`. Normalise before testing a value — §16 Gotcha 22 records what happens when you do not. The mutual-PPI field is `interacting_uniprot_id`, **singular**.
 
@@ -345,7 +379,8 @@ On the v1.1 build the protein–ligand layer covered 8,234/8,234 entries (209,28
 - **Protein residue filter:** `AMINO_ACIDS` frozenset (20 standard + ~25 common modified residues, e.g. `MSE`, `SEP`, `TPO`, `PTR`)
 - **HOH handling:** counted in `water_contact_count`, not stored as a per-entity interaction
 - **Non-protein, non-water `chem_comp_id`:** silently skipped (ions, cofactors, other small molecules)
-- **Chain→entity mapping:** built by reversing `protein_entity_to_chains_valid_int_only`; handles list-valued or comma-separated chain values for multi-chain entities (e.g. homodimers)
+- **Ligand side (`begin`):** its `atom_names` are collected per protein entity into `by_entity_ligand_atoms`. The fixed v2 endpoint returns `begin` = ligand and `end` = partner. Step 5.5's check cell reports how many profiles carry ligand atoms for two or more proteins, for one, and for none (and, for none, whether no protein contact was mapped at all or contacts were mapped without atom names) and stops the build if none do.
+- **Chain→entity mapping:** built by reversing `protein_entity_to_author_chains_valid_int_only` (author chain IDs, the IDs `bound_molecule_interactions` uses); handles list-valued or comma-separated chain values for multi-chain entities (e.g. homodimers). The result cache is fingerprinted on this map, so a changed map is retrieved again. A symmetry-copy chain ID such as `B_2` (a lattice or assembly copy of chain `B`) is resolved to its chain's entity by `resolve_contact_chain`: the exact ID is tried first, then a trailing `_<digits>` is removed. `BM_PARSER_VERSION` is part of the cache fingerprint, so a change to the parsing retrieves profiles again instead of reusing stale ones.
 - **Threading:** `parallel_bm_interaction_fetch(df, max_workers=10)`, one task per row (not per bm_id); failures silently return `{}`
 - **Covalent bond detection:** a `"covalent"` value appears under `atom_atom` for covalently bonded contacts (verified example: `5l6j` / `bm12`). `covalent_bm_ids()` and `row_has_covalent_bond()` are defined in this same cell and scan `bm_interaction_profile["by_entity"][entity]["covalent"] > 0`. **These two functions are a hard dependency of Step 6.1** (see §3 critical note).
 
@@ -386,7 +421,7 @@ Four endpoints queried in parallel (4×N tasks for N unique CCD codes):
 ### 7e. PDBe compound frequency — Step 5.1
 - **URL:** `https://www.ebi.ac.uk/pdbe/api/v2/pdb/compound/in_pdb/{ccd_code}`
 - **Returns:** list of PDB IDs containing the compound; `len()` gives frequency
-- **Caching:** `ligand_frequency_cache` dict (module-level, survives across runs in same kernel)
+- **Caching:** `outputs/ligand_frequency_<release>.pkl` (release-keyed, §33); `ligand_frequency_cache` is the in-memory dict loaded from it. Only counts that were retrieved successfully are stored
 
 ### 7f. UniProt REST API — Step 5.3 (name mapping)
 - **URL:** `https://rest.uniprot.org/uniprotkb/accessions`
@@ -403,7 +438,7 @@ Four endpoints queried in parallel (4×N tasks for N unique CCD codes):
 ### 7h. PDBe PISA API (PISA-lite) — Step 5.7 (optional)
 - **URL:** `https://www.ebi.ac.uk/pdbe/api/v2/pisa/interfaces/{pdb_id}/{assembly_id}` (default `assembly_id="1"`). **Note the `/v2/` and plural `interfaces`** — this is the current, only-supported PISA-lite endpoint. The legacy unversioned `/api/pisa/interfaces/...` endpoint returns byte-identical data and is deliberately not called (no dual-fetch).
 - **Wrapped in:** `fetch_pisa_interfaces()` + `classify_mechanism()` (`scripts/pdbe_pisa_data_retrieval.py`)
-- **Input columns used:** `pdb_id`, `protein_entity_to_chains_valid_int_only`; optionally `anchored_proteins_P1`/`recruited_proteins_P2` or `ubi_uniprots`/`other_uniprots` (via the role resolver — see §11l)
+- **Input columns used:** `pdb_id`, `protein_entity_to_struct_chains_valid_int_only` (label IDs; PISA's chain IDs); optionally `anchored_proteins_P1`/`recruited_proteins_P2` or `ubi_uniprots`/`other_uniprots` (via the role resolver — see §11l)
 - **Default role resolver:** `roles_from_ubi_with_p1p2_fallback` — uses `ubi_uniprots`/`other_uniprots` when populated (handles multi-subunit E3s correctly), falls back to the residue-count P1/P2 heuristic otherwise. Two alternative resolvers (`roles_from_p1_p2`, `roles_from_ubi_split`) are available but not the default.
 - **Output:** see §6 PISA table. No per-residue ASA/BSA tables, but the interface residue positions per entity are extracted into `pisa_data["ip_residues_by_entity_entityseq"]` (from the `molecules` array, residues with buried surface area > 0); no chunked/cached execution (see §9).
 - **v1.1 build outcome:** `ok` 5,676 / `no_interface` 1,989 / `not_found` 456 / too large 113. Mechanism calls: direct contact 4,466, no contact 1,989, weak/ambiguous 1,210, no PISA data 569.
@@ -446,10 +481,12 @@ These objects are created once and reused; new code must not re-create them blin
 | Object | Created in | Type | Purpose |
 |--------|-----------|------|---------|
 | `session` | Step 4 (cell 38) | `requests.Session` | Shared across all binding-site API calls with retry adapter mounted. **Also reused directly (not re-created) by Step 5.5's `fetch_bm_interaction_profile`.** A *separate* session is created inside the PISA script via `make_session()` when Step 5.7 is run — it does not reuse the Step 4 `session` object by default, though one can be passed in explicitly. |
-| `ligand_frequency_cache` | Step 5.1 (cell 54) | dict | `{ccd_code: int}`. Survives kernel restarts implicitly only if notebook is not re-run from scratch. |
+| `ligand_frequency_cache` | Step 5.1 (cell 54) | dict | `{ccd_code: int}`, loaded from `outputs/ligand_frequency_<release>.pkl` and saved back after the step, so it survives kernel restarts (§33). |
+| `PDB_RELEASE_DATE`, `FORCE_REFETCH`, `BUILD_ID` | Pipeline settings cell (top of the notebook) | str, bool, str | The one release the build is pinned to and the one switch that ignores every cache. `BUILD_ID` equals the release date. §33. |
+| `step4_failed_ids` | Step 4 | set | PDB IDs whose binding-site request raised (`RetryError`/`ConnectionError`/`Timeout`). Their records are never cached. A 404 is a valid "no data" answer and is not a failure. |
 | `ubi_uniprot_accessions` | Step 5.4 (cell ~74) | set | All UPS UniProt accessions. Used in Step 5.4 annotations and Step 6 pathway filtering (`filter_by_uniprot_set`). |
 | `ubi_uniprot_dict` | Step 5.4 (cell ~69) | dict | `{accession: protein_full_name}`. Saved to `../outputs/ubi_uniprot_dict.json`. |
-| `accession_to_entry_name` | Step 5.3 (cell 66) | dict | `{uniprot_accession: entry_name}`. Not saved to disk; re-fetched on re-run. |
+| `accession_to_entry_name` | Step 5.3 (cell 66) | dict | `{uniprot_accession: entry_name}`. Loaded from and saved to `outputs/uniprot_entry_names.pkl`; a rerun requests only the accessions missing from the file (§33d). |
 | `compound_lookup` | Step 5.6 (cell 84) | dict | `{ccd_code: {endpoint: data}}`. Not saved to disk. |
 | `covalent_bm_ids`, `row_has_covalent_bond` | Step 5.5 (cell 82) **and** `scripts/notebook_helpers.py` | functions | Defined in a notebook cell and also exported from the importable `scripts/notebook_helpers.py` with identical behaviour. Step 6.1 calls `row_has_covalent_bond` directly; importing from `scripts/notebook_helpers` avoids the fresh-kernel `NameError` (see §16, gotcha 12). |
 
@@ -473,14 +510,17 @@ The global `session` (Step 4) uses `HTTPAdapter` with `Retry(total=7, backoff_fa
 | Parameter | Value | Variable name | Where used |
 |-----------|-------|---------------|-----------|
 | Min ligand MW for candidate selection | 150 Da | hardcoded in Step 2 | `filter_by_sharedligand_mw_ppi_loi` |
-| Min protein weight | 2000 Da | hardcoded in Step 2 | `filter_by_sharedligand_mw_ppi_loi`. **Applied to BOTH partners of a candidate pair.** Measured as the largest single recall cost in the pipeline: it accounts for 170 of the 178 curated structures previously attributed to `failed_mutual_ppi`, and excludes peptide-client glue complexes — 14-3-3/fusicoccin and auxin/TIR1 — by construction. A scope choice, not a defect, but a consequential one. See §26a. |
+| Min protein weight — anchor side | 2000 Da | `PROTEIN_ANCHOR_FLOOR` (`scripts/partner_scope.py`), `STEP2_SCOPE["min_weight_anchor"]` | Step 2. **v1.2: at least ONE partner must clear this.** v1.1 applied 2000 Da to *both*, which excluded every peptide-client glue — 170 of 178 curated misses, and both canonical natural glues (14-3-3/fusicoccin, auxin/TIR1) |
+| Min protein weight — partner side | 300 Da | `PEPTIDE_PARTNER_FLOOR`, `STEP2_SCOPE["min_weight_partner"]` | Step 2. **New in v1.2.** 300, not 500: the smallest real partner observed is 433 Da (`3iqv`, a Raf1 6-mer). Short-peptide quality control belongs with Step 4's bridging test and `MIN_RESIDUE_CONTACTS`, not a mass threshold |
+| v1.1 symmetric protein floor | 2000 Da | `STEP2_SCOPE["min_weight_both"]` | Step 2, **not the default**. Set it (and `min_weight_anchor=None`) to reproduce the v1.1 published scope. The asymmetric floor is a strict *superset*, so no v1.1 entry is lost — asserted over randomised weights in `tests/test_partner_scope.py` |
 | Min residue contacts (API pass) | 1 | `min_residues=1` | Step 4, → `df_final` |
 | Min residue contacts (strict dataset) | 2 | `MIN_RESIDUE_CONTACTS` | Step 6.1, → `df_final_minres` (no API call) |
 | Ligand PDB frequency — less restrictive | 500 | `lig_freq_threshold_500` | Step 6.1 |
-| Ligand PDB frequency — more restrictive | 60 | `lig_freq_threshold_60` | Step 6.1, used for `df_mglue`/`df_protac` (`df_bivalent`)/`df_mhook`; also the frequency term of the scope rule (§19b) |
-| Molecular glue MW range | 200–700 Da | `mglue_range = (200, 700)` | Step 6.1, → `df_mglue`. **The 200 Da lower bound is inconsistent with the 150 Da floor used at Steps 1 and 2**, and it independently excludes auxin (indole-3-acetic acid, 175 Da) from `df_mglue` even when the entry reaches `df_final_all`. Both thresholds would need revisiting together. See §26a. |
-| Bivalent molecule MW range | 700–1700 Da | `protac_range = (700, 1700)` | Step 6.1, → `df_protac` (saved as `df_bivalent`); UPS-filtered subset is `df_protac_ubipathway`. Variable name kept as `protac_range` internally — see §11h. |
-| Molecular hook MW range | 200–1700 Da | `mhook_range = (200, 1700)` | Step 6.1, → `df_mhook` (applied to `df_freq60_covalent`, not the below-threshold stream — see §11i) |
+| Ligand PDB frequency — more restrictive | 60 | `lig_freq_threshold_60` | Step 6.1, used for `df_small_glues`/`df_large`/`df_mhook` (`df_large` is split into `df_large_glues` and `df_protac` = `df_bivalent`); also the frequency term of the scope rule (§19b) |
+| Small-glue MW range | 150–600 Da | `small_glue_range = (150, 600)` | Step 6.1, → `df_small_glues` (every `moa_call`). Was `mglue_range`; **v1.2: floor was 200 Da, ceiling was 700 Da (now 600, §33b).** The old 200 Da floor contradicted Step 1's `compound_weight:[150 TO 1700]` retrieval and Step 2's `> 150` ligand floor, so entries in the 150–200 Da band were retrieved, validated and annotated, then dropped at subsetting with nothing reporting the loss. Auxin is 175.19 Da, so this line excluded auxin/TIR1 *independently* of the protein floor above. `mhook_range` moved with it (150–1700) or it would stop being the union it is documented as. Also mirrored in `scripts/notebook_helpers.py` — change both together |
+| Large-compound MW range | 600–1700 Da | `large_compound_range = (600, 1700)` | Step 6.1, → `df_large`, split by the entry-level `moa_call` into `df_large_glues` (`glue_like`) and `df_protac` (saved as `df_bivalent`; `bivalent_like` or `ambiguous`); UPS-filtered subset is `df_protac_ubipathway`. Replaces `protac_range = (700, 1700)` of v1.1; a weight cannot show bivalency or a degradation aim — see §11h, §33b, §33e. Also mirrored in `scripts/notebook_helpers.py` — change both together |
+| Mechanism-call size label | 600 Da | `MOA_SIZE_EXCLUSION_DA` | Step 5.5b. A bridging compound **below** this (strict `<`) sets the boolean `size_excluded_bivalency`; the label is not an input to `moa_call`. A setting; default equals `small_glue_range[1]`, and Step 6.1 warns if they differ. The smallest known bivalent PROTAC is about 650 Da, so 600 sits below it (§33b) |
+| Molecular hook MW range | 150–1700 Da | `mhook_range = (150, 1700)` | Step 6.1, → `df_mhook` (applied to `df_freq60_covalent`, not the below-threshold stream — see §11i) |
 | Strong single-residue rescue: π-type interaction types | `{"aromatic","FT","ET","OT","CARBONPI","DONORPI","AMIDERING"}` | `PI_ITYPES` | Step 6.1, `row_has_strong_single_residue_interaction` |
 | Strong single-residue rescue: H-bond interaction types | `{"hbond","weak_hbond"}` | `HBOND_ITYPES` | Step 6.1, same function |
 | Strong single-residue rescue: min H-bond count | 2 | `MIN_STRONG_HBONDS` | Step 6.1, same function |
@@ -526,13 +566,24 @@ exist and silently matches nothing (§16 Gotcha 22).
 `annotate_anchored_recruited_with_counts` strips (but does not cast) the entity ID from the `residueCounts` key, keeping it as a string. This is consistent with every other entity-keyed dict in the pipeline, which is why `uniprot_mapping.get(p1_entity)` (looking up `protein_entity_to_uniprot_primary_valid_int_only`, string-keyed) resolves correctly — string entity IDs throughout means no `int()`/`str()` mismatch at any lookup boundary.
 
 ### 11h. `df_bivalent` vs. `df_protac_ubipathway` naming
-"PROTAC" (**P**roteolysis **T**argeting **C**himera) already encodes a degradation aim in its name, so a *broad* (non-UPS-filtered) dataset cannot accurately be called `df_protac` — at the broad stage, presence of a UPS-pathway protein hasn't yet been confirmed, so the complex may not be degradation-related at all. The broad 700–1700 Da modality is therefore named `df_bivalent` (a molecule-focused term — large bivalent/bifunctional molecules — that carries no functional claim). Only after UPS-pathway filtering, once a degradation-pathway protein is confirmed present, is the `protac` name used: `df_protac_ubipathway`. The same logic applies to `df_mglue` vs. `df_mglue_ubipathway` ("molecular glue" vs. "molecular glue degrader" — these terms are frequently conflated in the literature, but a glue does not necessarily target the UPS) and to `df_mhook` vs. `df_mhook_ubipathway`.
+*(v1.2: the frames keep these names but hold a different set — 600 Da boundary and `moa_call`, §33b. The reasoning below is unchanged.)*
 
-**Implementation note:** the underlying threshold variable `protac_range = (700, 1700)` and the in-memory DataFrame variable `df_protac` both keep their original names internally throughout Step 6.1's code (§10) — **only the saved `.csv`/`.pkl` files** produced from them were renamed (`df_protac.to_csv("../outputs/df_bivalent.csv")`, etc.). Do not assume `protac_range` or a variable literally named `df_protac` implies a degradation-pathway filter has been applied; check whether the downstream dataframe is the broad (saved as `df_bivalent`) or `_ubipathway` variant. **This split-naming (in-memory `df_protac` ↔ on-disk `df_bivalent`) is the single most common point of confusion when extending Step 6.1 or writing new notebooks that load from `outputs/` — see §16, gotcha 11.**
+> **Revised in v1.2 (mechanism split, §33e).** The weight-only `df_mglue` no longer exists. Step 6.1 builds
+> `df_small_glues` (150–600 Da, every `moa_call`), `df_large_glues` (above 600 Da, `moa_call == glue_like`,
+> not size-excluded) and `df_bivalent` (above 600 Da, `moa_call` `bivalent_like` or `ambiguous`,
+> not size-excluded); `df_protac_ubipathway` is the UPS-filtered variant of the last. The
+> paragraphs below that say the glue and bivalent frames are "separated by molecular weight alone"
+> describe the earlier design and are kept for the reasoning; above 600 Da the split now follows the
+> contact-based call, and below 600 Da the frame keeps every call. The rule text further down is
+> current except for two points: there is no size-prior step in the call (weight sets the boolean
+> `size_excluded_bivalency` only) and no `size_prior` basis.
+"PROTAC" (**P**roteolysis **T**argeting **C**himera) already encodes a degradation aim in its name, so a *broad* (non-UPS-filtered) dataset cannot accurately be called a PROTAC set — at the broad stage, presence of a UPS-pathway protein hasn't yet been confirmed, so the complex may not be degradation-related at all. The broad 600–1700 Da modality is therefore saved as `df_bivalent` (a molecule-focused term — large bivalent/bifunctional molecules — that carries no functional claim; a weight cannot show bivalency either — `moa_call` is the contact-based evidence). Only after UPS-pathway filtering, once a degradation-pathway protein is confirmed present, is the `protac` name used: `df_protac_ubipathway`. The same logic applies to `df_mglue` vs. `df_mglue_ubipathway` ("molecular glue" vs. "molecular glue degrader" — these terms are frequently conflated in the literature, but a glue does not necessarily target the UPS) and to `df_mhook` vs. `df_mhook_ubipathway`.
+
+**Implementation note:** the in-memory DataFrame variable `df_protac` keeps the `protac` stem internally throughout Step 6.1's code (§10; its threshold is `large_compound_range`, v1.1 had `protac_range`) — **only the saved `.csv`/`.pkl` files** produced from them are named differently (`df_protac.to_csv("../outputs/df_bivalent.csv")`, etc.). Do not assume a variable literally named `df_protac` implies a degradation-pathway filter has been applied; check whether the downstream dataframe is the broad (saved as `df_bivalent`) or `_ubipathway` variant. **This split-naming (in-memory `df_protac` ↔ on-disk `df_bivalent`) is the single most common point of confusion when extending Step 6.1 or writing new notebooks that load from `outputs/` — see §16, gotcha 11.**
 
 **The split carries no mechanistic content, and that is the bigger caveat.** The naming above hedges
 the *degradation* claim; it does not hedge the *bivalency* claim, and nothing in the pipeline
-supports one. `df_mglue` and `df_bivalent` are separated by molecular weight alone. No mode of
+supports one. `df_mglue` and `df_bivalent` are separated by molecular weight alone (600 Da). No mode of
 action is assessed anywhere: there is no test of whether a compound is bifunctional, no detection of
 two separable target-binding moieties, and **no linker detection** — a linker being the one feature
 that actually distinguishes a bivalent degrader from a large glue. A heavy glue therefore lands in
@@ -549,10 +600,58 @@ Consequences for anyone using these frames:
 - `df_mhook` is on different ground — the covalent flag is an observed structural fact, not a
   threshold — so hook-vs-other comparisons are not exposed to this in the same way.
 
-Building a real classifier means detecting a linker joining two binder moieties, which is a
-cheminformatics problem in its own right and is deliberately out of scope for this pipeline. The
-per-instance, per-side interaction fingerprints in `bm_interaction_profile` are the natural evidence
-for it, since they record separately what each protein contacts.
+**Addressed in v1.2.** Step 5.5b adds a separate column, `moa_call` ∈ {`glue_like`, `bivalent_like`,
+`ambiguous`} for every entry, with the size label in the separate boolean column `size_excluded_bivalency`, computed from which *ligand atoms* each protein contacts
+(`scripts/moa_classifier.py`). The final subsets use it (Step 6.1, §33e), and Step 5.5b cross-tabulates the size
+label against the call (`size_excluded_bivalency × moa_call`), so the off-diagonal cells price the 600 Da cutoff.
+
+The missing evidence named in the paragraph above is exactly what was added: Step 5.5 had always
+fetched both sides of each contact record and parsed only the protein side, discarding
+`item["begin"]` — the ligand atom. v1.2 keeps it as `by_entity_ligand_atoms`, at no extra API
+cost, which makes the linker test possible.
+
+**The rule.** For the two proteins that touch the most ligand atoms (sides A and B), the
+classifier compares the ligand atoms each touches. An atom is *own* to a side if only that side
+touches it, and *shared* if both do. Distances are bond counts on the compound's bond graph
+(PDBe chemical-component atoms and bonds, cached; a SMILES string carries no atom names and
+cannot be used).
+
+| Step | Condition | Call |
+|---|---|---|
+| Size label (not a step of the call) | compound < `MOA_SIZE_EXCLUSION_DA` (default 600 Da) | sets the boolean `size_excluded_bivalency`; the rules below are applied to every compound |
+| G1 | one side has < 3 own atoms | `glue_like` |
+| G2 | ≥ 50 % of the smaller patch is shared | `glue_like` |
+| G3 | the own patches are ≤ 2 bonds apart | `glue_like` |
+| B1 | each side ≥ 3 own atoms, ≤ 20 % shared, own patches ≥ 4 bonds apart, and every shared atom lies on a shortest path between them | `bivalent_like` |
+| Secondary | five weaker criteria vote (`both_ends_substantially_engaged`, `one_sided_engagement`, `unengaged_linker`, `both_ends_enclosed`, `asymmetric_hbonding`); ≥ 3 answerable and a lead of 2 | the leading call |
+| Otherwise | | `ambiguous` |
+
+B1 cannot hold together with G1–G3, so the order of the geometry rules does not change a call.
+Every call carries `moa_basis` ∈ {`atom_geometry`, `secondary_evidence`,
+`inconclusive`, `no_ligand_atoms`} and `moa_evidence`, so the reason is data. A missing ligand-atom
+set or bond graph makes a rule *abstain*; it is never scored as "no overlap" or "overlap". An
+entry takes the best evidence-based call across its bound molecules (geometry over votes), and a
+small bound molecule cannot outvote a decided large one; `moa_bm_disagreement` flags entries whose
+bound molecules disagree.
+
+Three things to know before using `moa_call`:
+
+- **It measures the ligand, not the interface.** Two of this project's own results rule the
+  interface out: `pisa_has_pp_contact` is 98.8%/100%/97.4% across the modalities and carries no
+  information (§30), and interface *area* did not survive declustering (§25b). The one signal that
+  did survive — H-bond asymmetry — is an *asymmetry*, which is the mechanistic prediction, and
+  it is one of the secondary criteria.
+- **It is a declared rule, not a fitted model.** There are 29 independent PROTAC systems in the
+  whole UPS subset; thresholds fitted on 29 points would be overfitting dressed as validation.
+  The thresholds are constants in `scripts/moa_classifier.py`, `describe_rules()` prints them, and
+  `external_validation.ipynb` §8 scores them against curated labels per `moa_basis`.
+- **`ambiguous` is a result.** A large glue and a compact bivalent degrader genuinely overlap, and
+  a structure with one warhead unresolved cannot be called from coordinates. The size of the
+  ambiguous class measures how much of the database the mechanism question can be settled for —
+  but see §16 gotcha 28 before reading a large one as a finding.
+
+For a mechanistic question, prefer `moa_call` over the weight split, and report the `ambiguous`
+share (and the `no_ligand_atoms` share) alongside whatever you conclude.
 
 ### 11i. Molecular hooks are defined by a covalent protein–ligand bond, not by residue count
 Earlier pipeline versions approximated molecular hooks as the 1-residue-contact stream. This produced false positives: entries like `8bu9` (`bm5`) and `8bum` (`bm8`) each contact a single residue (ARG928, chain A) through strong, specific cation-π / donor-π interactions, but have no covalent bond — they are genuine glues/PROTACs that happen to bind through one high-quality residue, not hooks.
@@ -564,7 +663,7 @@ Verified example: `5l6j` / `bm12` has a `"covalent"` interaction type recorded u
 ### 11j. Strong single-residue rescue (1-residue entries with high-confidence contacts)
 After covalent entries are routed to `df_mhook` (§11i), the remaining below-threshold stream (`df_below_noncov`) still contains genuine glues/PROTACs that bind through one residue via a strong, specific interaction rather than a covalent bond. `row_has_strong_single_residue_interaction()` flags any entry where a contacted entity shows at least one π-type interaction (`PI_ITYPES`, §10) or ≥ `MIN_STRONG_HBONDS` (2) hydrogen bonds (`HBOND_ITYPES`). Flagged entries are routed by molecular weight into `df_strong_glue_rescued` / `df_strong_protac_rescued` and merged into `df_mglue`/`df_protac`.
 
-Verified examples: `8bu9` (`bm5`) and `8bum` (`bm8`), both ARG928/chain A, cation-π + donor-π. Both must land in `df_mglue` or `df_protac` (by weight), never `df_mhook`.
+Verified examples: `8bu9` (`bm5`) and `8bum` (`bm8`), both ARG928/chain A, cation-π + donor-π. Both must land in the glue or bivalent sets (`df_small_glues`, `df_large_glues`, `df_bivalent`), never `df_mhook`.
 
 Below-threshold entries that are neither covalent, higher-order, nor strongly interacting (`df_below_excluded`) are left out of all three modality sets as low-confidence tangential contacts.
 
@@ -723,16 +822,18 @@ All paths relative to repo root. Files in `outputs/`:
 
 | File | Content | Produced by |
 |------|---------|-------------|
-| `df_final_all.csv` / `.pkl` | Master validated dataset | Step 5.6 |
+| `df_final_all.csv` / `.pkl` | Master validated dataset | Step 5.5b, re-saved by 5.6 and 5.6c so the file on disk always carries every column computed so far |
 | `df_min2rescontact.csv` / `.pkl` | Min-2-residue subset. File name is templated on `MIN_RESIDUE_CONTACTS` (`df_min{N}rescontact`); at the default `N=2` it is the canonical name the analysis notebooks load. | Step 6.1 |
 | `df_1rescontact.csv` | Below-threshold subset. Named `df_1rescontact` at the default `N=2`; `df_below{N}rescontact` at any other threshold. | Step 6.1 |
 | `df_min2rescontact_pdbfreqmax500.csv` | freq≤500, min2res (same name templating) | Step 6.1 |
 | `df_min2rescontact_pdbfreqmax60.csv` | freq≤60, min2res (same name templating) | Step 6.1 |
 | `df_1rescontact_pdbfreqmax500.csv` | freq≤500, below threshold | Step 6.1 |
 | `df_1rescontact_pdbfreqmax60.csv` | freq≤60, below threshold | Step 6.1 |
-| `df_mglue.csv` / `.pkl` | Molecular glues subset (broad) | Step 6.1 |
-| `df_mglue_ubipathway.csv` / `.pkl` | Molecular glue degraders (glues + UPS filter) | Step 6.1 |
-| `df_bivalent.csv` / `.pkl` | Bivalent molecules subset (broad; written from the in-memory `df_protac` variable / `protac_range` MW window, no degradation-aim claim — see §11h) | Step 6.1 |
+| `df_small_glues.csv` / `.pkl` | Small glues, 150–600 Da, every `moa_call` (broad) | Step 6.1 |
+| `df_small_glues_ubipathway.csv` / `.pkl` | Small glues + UPS filter | Step 6.1 |
+| `df_large_glues.csv` / `.pkl` | Large glues, 600–1700 Da, `moa_call == glue_like`, not size-excluded (broad) | Step 6.1 |
+| `df_large_glues_ubipathway.csv` / `.pkl` | Large glues + UPS filter | Step 6.1 |
+| `df_bivalent.csv` / `.pkl` | PROTACs / bivalent molecules: 600–1700 Da, `moa_call` `bivalent_like` or `ambiguous`, not size-excluded (broad; written from the in-memory `df_protac` variable, no degradation-aim claim — see §11h) | Step 6.1 |
 | `df_protac_ubipathway.csv` / `.pkl` | PROTACs (bivalent + UPS filter) | Step 6.1 |
 | `df_mhook.csv` / `.pkl` | Molecular hooks subset (broad; covalent-bond defined, §11i) | Step 6.1 |
 | `df_mhook_ubipathway.csv` / `.pkl` | Hooks + UPS filter | Step 6.1 |
@@ -744,17 +845,19 @@ All paths relative to repo root. Files in `outputs/`:
 | `compound_ligand_class.csv` / `.pkl` | CCD → chemical class (ClassyFire + PDBe cofactors + `compound_type`) | Step 5.6b |
 | `ubi_uniprot_dict.json` | Accession → protein name for UPS | Step 5.4 |
 | `ubi_uniprot_accessions.pkl` | Set of UPS accessions | Step 5.4 |
+| `uniprot_entry_names.pkl` | `{accession: entry_name}` for every accession seen so far; only names UniProt returned are stored. Not tied to a PDB release (§33d) | Step 5.3, via `scripts/uniprot_names.py` |
 | `df_final_with_pisa.csv` / `.pkl` | df_final + 5 PISA columns | Step 5.7 |
 | `df_final_with_conservation.csv` / `.pkl` | df_final + up to 10 conservation columns (6 protein–ligand + 4 protein–protein) | Step 5.8 |
 | `accessible_ubi_sites.csv` | Per-target accessible ubi sites | `ubiquitination_analysis.ipynb` |
-| `SNAPSHOT.json` | Build provenance: `proxipdb_version`, `pipeline_git_commit`, `pdb_release_date`, `build_datetime_utc`, `n_validated_min1res`, `min_residue_contacts`, `n_validated_minres`, `newest_deposition_year`. **The authoritative entry counts for a build** — §21. | Pipeline, final cell |
+| `SNAPSHOT.json` | Build provenance: `proxipdb_version`, `pipeline_git_commit`, `pdb_release_date` (the `PDB_RELEASE_DATE` setting), `build_datetime_utc`, `n_validated_min1res`, `min_residue_contacts`, `n_validated_minres`, `newest_deposition_year`, `weight_bands_da` (the glue / potential-PROTAC / hook bands in force) and `moa_size_exclusion_da`. **The authoritative entry counts for a build** — §21. | Pipeline, final cell |
 | `uniprot_numbering_cache.pkl` | UniProt canonical sequences + construct→UniProt position maps (§11m) | Written by **pipeline Step 5.6c**; read read-only by `ubiquitination_analysis.ipynb` §2b and `binding_site_analysis.ipynb` §12, in any order (§24) |
 | `uniprot_numbering_audit.csv` | Per-site numbering validation panel over the whole dataset — provenance for the manuscript's numbering claim | Written by **pipeline Step 5.6c**; the notebooks recompute their own subset panels from the cache |
 | `compound_designed_chemistry.csv` / `.pkl` | Per bridging CCD: `ligand_class`, `frequency_in_pdb`, `excluded_by_class`, `excluded_by_frequency`, **`excluded_by_substructure`**, `substructure_families`, `is_designed_chemistry` (§19b) | Written by **pipeline Step 5.6d**; read by `small_molecule_compound_analysis.ipynb` §2–§8 and `dataset_analysis.ipynb` §2/§11 |
 | `compound_designed_chemistry_rule.json` | The scope rule as a string, plus thresholds, `class_term_applied` and **`substructure_term_applied`** — so every caption quotes the rule that was actually applied | Both scope-consuming notebooks |
 | `binding_site_clustered_statistics.csv` | Every clustered comparison in `binding_site_analysis` (§3, §5.3, §6.3), with n, medians, effect size, magnitude, raw and BH-adjusted p, and the per-entry figures alongside — the source for the manuscript's statistics table | `binding_site_analysis.ipynb` (§25b) |
 | `pisa_threshold_sensitivity.csv` | The mechanism call re-classified across a grid of (min_area, max_p_value), for the whole database and per modality — the supplementary table for §30 | `binding_site_analysis.ipynb` §5.6 |
-| `compound_annotation_cache.pkl` | Persistent (ccd, endpoint) → payload cache with a status and build stamp, so a transient fetch failure cannot lose an annotation an earlier build retrieved (§7d, §27b) | Step 5.6, via `compound_cache` |
+| `compound_annotation_cache_<release>.pkl` | Persistent (ccd, endpoint) → payload cache with a status and build stamp, so a transient fetch failure cannot lose an annotation an earlier build retrieved (§7d, §27b) | Step 5.6, via `compound_cache` |
+| `ccd_bond_graph_cache_<release>.pkl` | Per-compound bond graph (atom names and bonds from the PDBe chemical-component endpoints), fetched once and cached; a SMILES string carries no atom names and cannot replace it (§11h) | Step 5.5b, via `moa_classifier.fetch_ccd_graphs` |
 | `compound_endpoint_coverage.json` | Per-build coverage with absences and failures counted separately — the provenance for any per-compound figure | Step 5.6 |
 | `precision_audit_worklist.csv` + `_INSTRUCTIONS.md` | The stratified sample to hand-adjudicate, with the evidence and links needed to judge each entry (§29) | `external_validation.ipynb` §8 |
 | `precision_audit_results.csv` | Per-stratum precision with Wilson intervals (§29) | `external_validation.ipynb` §8 |
@@ -843,8 +946,8 @@ df = cs.attach_cluster_keys(df)   # adds system_pair, system_full
 
 | Entry | `residueCounts` | Expected `bridging_topology` | Routing |
 |-------|----------------|------------------------------|---------|
-| `9efv` | `{"5 - bm1": 13, "9 - bm1": 1, "10 - bm1": 1}` | `{"bm1": "higher_order_4body"}` | rescued into `df_mglue` |
-| `9sv3` | `{"3 - bm1": 1, "4 - bm1": 19, "5 - bm1": 14}` | `{"bm1": "higher_order_4body"}` | rescued into `df_mglue` |
+| `9efv` | `{"5 - bm1": 13, "9 - bm1": 1, "10 - bm1": 1}` | `{"bm1": "higher_order_4body"}` | rescued into a glue / bivalent set (v1.1: `df_mglue`) |
+| `9sv3` | `{"3 - bm1": 1, "4 - bm1": 19, "5 - bm1": 14}` | `{"bm1": "higher_order_4body"}` | rescued into a glue / bivalent set (v1.1: `df_mglue`) |
 
 **Covalent molecular hook edge case — `5l6j`** (§11i): `bm12` carries a `"covalent"` value under `atom_atom`. Use to validate `covalent_bm_ids()` / `row_has_covalent_bond()` and confirm routing into `df_mhook`, not `df_mglue`/`df_protac`.
 
@@ -869,10 +972,10 @@ rows, and a frame with neither must raise a `KeyError` naming `residues_entityse
 
 | Notebook | Loads from `outputs/` | Assumes these columns present |
 |----------|-----------------------|------------------------------|
-| `dataset_analysis.ipynb` | `df_final_all.pkl`, `df_min2rescontact.pkl` (written by Step 6.1 at the default `MIN_RESIDUE_CONTACTS = 2`), `ubi_uniprot_accessions.pkl`, `df_mglue.pkl`, the three `*_ubipathway.pkl` files, and `compound_designed_chemistry.pkl` + `_rule.json` (Step 5.6d — the designed-chemistry verdict, read not recomputed; §19b). **Does not currently load `df_bivalent.pkl` or `df_mhook.pkl`** — those two `read_pickle` lines are commented out in the load cell (harmless; but if re-enabled the path must be `df_bivalent.pkl`, not `df_protac.pkl`, for the broad set). | All Step 1–5 columns. P1/P2/`bridging_topology` from Step 5.2. |
+| `dataset_analysis.ipynb` | `df_final_all.pkl`, `df_min2rescontact.pkl` (written by Step 6.1 at the default `MIN_RESIDUE_CONTACTS = 2`), `ubi_uniprot_accessions.pkl`, the modality frames (broad and `*_ubipathway`) through `scripts/modality_sets.load_modality_frames` (§15b), and `compound_designed_chemistry.pkl` + `_rule.json` (Step 5.6d — the designed-chemistry verdict, read not recomputed; §19b). | All Step 1–5 columns. P1/P2/`bridging_topology` from Step 5.2; `moa_call`, `size_excluded_bivalency`, `moa_per_bm`, `valid_shared_ligands` for §2b. |
 | `small_molecule_compound_analysis.ipynb` | `df_final_all.pkl`, the three `*_ubipathway.pkl` files, all five `compound_*.pkl` lookup tables, `compound_designed_chemistry.pkl` + `_rule.json` (Step 5.6d — the analysis scope, read not recomputed; §19b) | `valid_ligand_entity_to_id`, `compound_fragment_names`; compound tables indexed by `ccd_code` or `fragment_name` |
 | `binding_site_analysis.ipynb` | The three `*_ubipathway.pkl` files (concatenated with a `modality` label into `df_ubi_labelled`); separately loads `df_final_with_pisa.pkl` for PISA columns (§5) and expands `pisa_data` into flat `pisa_ip_*` columns at load time — this flat-column convenience is local to this notebook, not a property of the saved file; optionally loads `df_final_with_conservation.pkl` for §7 | `residues_involvement_entityseq`, `valid_entity_sequences_construct`, `anchored_proteins_P1`, `recruited_proteins_P2`, `bm_interaction_profile`, `ubi_uniprots`/`other_uniprots` (§6 UPS/other grouping), `pisa_has_pp_contact`/`pisa_data` (§5, after the PISA merge), `avg_binding_conservation_per_entity` (§7), `avg_pp_conservation_per_entity`/`highly_conserved_pp_residues_per_entity` (§7.1, joined on `pdb_id`+`entity_id`). **Does not use `bsa_sum`** — retired. Builds its per-site frame via `extract_site_descriptors` + `keep_only_bridging_sites` + `keep_low_frequency_sites` (§17). Calls `cluster_stats.attach_cluster_keys()` on `df_ubi_labelled` immediately after the load cell and exposes `PDB_TO_CLUSTER` / `with_cluster()` for every later statistical cell (§25b). §12 converts PDB-observed positions to UniProt numbering through the pipeline's prebuilt bridge, opened read-only (§11m, §24). |
-| `ubiquitination_analysis.ipynb` | `df_mglue_ubipathway.pkl`, `df_protac_ubipathway.pkl`, `df_mhook_ubipathway.pkl`; **optionally** `df_final_with_pisa.pkl` for the protein–protein interface residues used in the §7 accessibility exclusion (falls back to protein–ligand residues only if absent) | `ubi_uniprots`, `other_uniprots`, `protein_entity_to_uniprot_primary_valid_int_only`, `valid_entity_sequences_construct`; `pisa_data["ip_residues_by_entity_entityseq"]` (matched on `pdb_id`+`entity_id`). Reconstructs its per-site frame via `extract_site_descriptors` + `keep_only_bridging_sites` + `keep_low_frequency_sites` (§17); `residue_count` is `len(residues_entityseq)` (§16 Gotcha 8). Reads `outputs/uniprot_numbering_cache.pkl` **read-only** via `load_prebuilt()` — built by Step 5.6c, never written here (§11m, §24). §14 (`COMPUTE_3D_VALIDATION`) is **enabled by default** and downloads mmCIF files to `outputs/mmcif_cache/`. |
+| `ubiquitination_analysis.ipynb` | the three UPS-filtered modalities through `load_modality_frames` (`df_small_glues_ubipathway.pkl` + `df_large_glues_ubipathway.pkl`, `df_protac_ubipathway.pkl`, `df_mhook_ubipathway.pkl`; §15b); **optionally** `df_final_with_pisa.pkl` for the protein–protein interface residues used in the §7 accessibility exclusion (falls back to protein–ligand residues only if absent) | `ubi_uniprots`, `other_uniprots`, `protein_entity_to_uniprot_primary_valid_int_only`, `valid_entity_sequences_construct`; `pisa_data["ip_residues_by_entity_entityseq"]` (matched on `pdb_id`+`entity_id`). Reconstructs its per-site frame via `extract_site_descriptors` + `keep_only_bridging_sites` + `keep_low_frequency_sites` (§17); `residue_count` is `len(residues_entityseq)` (§16 Gotcha 8). Reads `outputs/uniprot_numbering_cache.pkl` **read-only** via `load_prebuilt()` — built by Step 5.6c, never written here (§11m, §24). §14 (`COMPUTE_3D_VALIDATION`) is **enabled by default** and downloads mmCIF files to `outputs/mmcif_cache/`. |
 | `keyword_search_comparison.ipynb` | `df_final_all.pkl` plus all six modality files, loaded defensively via a `load_pickle_if_exists()` helper that prints and skips any missing file rather than raising | `pdb_id` only at the comparison-logic level |
 | `external_validation.ipynb` | `df_final_all.pkl` plus the three `*_ubipathway.pkl` files, and the three gold-standard files from `../external_data/` named in its own `GOLD_FILES` cell (§26) | `pdb_id`, `primary_uniprot_accessions_valid_int_only_list` |
 
@@ -882,7 +985,6 @@ positions can read `residues_involvement_uniprot` directly instead of converting
 `load_prebuilt()` + `map_labels()` route still works and still gives the same answer; it is now a
 convenience rather than an obligation. **Check `residues_involvement_uniprot_provenance` before
 treating an empty list as an absence of contacts.**
-| `custom_subsetting_examples.ipynb` | `df_final_all.pkl` | Any column; recipes are illustrative |
 
 ### 15a. Notebook presentation conventions
 
@@ -894,6 +996,46 @@ The analysis notebooks are written to read as *narrative + charts*, with the imp
 - **A tick label stating *n* must state which *n*.** Where a panel shows a distribution over structures but any comparison is made over independent systems, the label carries both (Fig 3C: "56 str.; 29 syst."). Figure 4E, which plots one point per system, says "systems" and nothing else. §25b is why.
 - **Numbers quoted in one notebook's prose about another notebook's output go stale.** Where a cross-reference is unavoidable, name the unit and the source notebook rather than hard-coding the value.
 - **A median or percentage printed in prose is read from the frame, not typed in.** A hard-coded `0.57` for the H-bond asymmetry median survived three builds before being caught; it is now an f-string over `hbond_by_role.groupby("modality").median()`.
+
+### 15b. The modality frames and the mechanism sections (v1.2)
+
+Four of the six analysis notebooks (`dataset_analysis`, `small_molecule_compound_analysis`,
+`binding_site_analysis`, `ubiquitination_analysis`) build their modality frames with
+`scripts/modality_sets.load_modality_frames(out_dir, ups)`; `external_validation` and
+`keyword_search_comparison` read the same files through their `MODALITY_FILES` lists. The three
+analysis modalities are:
+
+| Label | Built from | Note |
+|---|---|---|
+| `Molecular Glue` | `df_small_glues` ∪ `df_large_glues` (one row per `pdb_id`) | column `glue_size_class` = `small` / `large` / `both`, so any figure can split the glues by size |
+| `PROTAC` | `df_bivalent` (broad) or `df_protac_ubipathway` | `moa_call` `bivalent_like` or `ambiguous`, above 600 Da |
+| `Molecular Hook` | `df_mhook` / `df_mhook_ubipathway` | unchanged |
+
+`load_modality_frames` raises a `FileNotFoundError` that tells the user to re-run from Step 5.5b when a
+file is missing (an `outputs/` folder from a v1.1 or early-v1.2 build holds `df_mglue*` instead).
+`overlap_report(frames)` prints how many entries sit in more than one set.
+
+**Consequence for every per-modality number.** The `PROTAC` modality no longer contains large
+compounds that the contacts call `glue_like` (they are in `Molecular Glue`, `glue_size_class = large`),
+and it now contains `ambiguous` entries. Counts, medians and the clustered statistics of
+`binding_site_analysis` change accordingly. The saved outputs of the analysis notebooks are stale until
+they are re-run; their opening banner says so, and numbers typed into markdown text were flagged
+rather than edited.
+
+`dataset_analysis.ipynb` §2b is the mechanism-call section. It uses `scripts/moa_analysis.py`:
+
+| Function | What it gives |
+|---|---|
+| `bm_call_table(df)` | one row per bridging bound molecule: `pdb_id`, `bm_id`, `ccd_code`, `moa_call`, `moa_basis`, its own `size_excluded` flag |
+| `size_flag_validation(df)` | `size_excluded_bivalency × moa_call` and `× moa_basis` for entries and bound molecules, and the **exceptions** (size-excluded but not `glue_like`) with CCD code and PDB ID; `passed` is true when there are none |
+| `ccd_label_conflicts(bm, decided_only, min_structures)` | CCD codes that appear under more than one `moa_call`, with the structure count per label and the PDB IDs per label (`pdb_ids_<label>`); `n_structures_internal_conflict` counts structures where one entry holds the same CCD under two calls |
+| `ccd_label_summary(bm, min_structures)` | the headline numbers of the above |
+
+Run the conflicts twice: over all three labels, and `decided_only=True` (`glue_like` against
+`bivalent_like`). An `ambiguous` label next to a decided one is often missing data, not a mechanistic
+difference. Where one CCD is `glue_like` in one structure and `bivalent_like` in another, the
+compound is used differently, which is a finding about the compound; where it differs within one
+structure it is a finding about the copies, and `moa_bm_disagreement` flags it.
 
 ---
 
@@ -919,7 +1061,7 @@ The analysis notebooks are written to read as *narrative + charts*, with the imp
 
 10. **Multiple interacting pairs per entry.** `interacting_protein_entities` is a list of dicts, not a single dict. `interacting_protein_entities_all` is the flat union.
 
-11. **The broad PROTAC/bivalent set has two different names depending on whether you're reading code or reading disk.** In Step 6.1's own code the in-memory variable is `df_protac` and the threshold is `protac_range` — but it is saved as `df_bivalent.csv`/`.pkl`. `pd.read_pickle("../outputs/df_protac.pkl")` will fail. The UPS-filtered variant keeps the `protac` name: `df_protac_ubipathway.pkl`. See §11h.
+11. **The broad PROTAC / bivalent set has two different names depending on whether you're reading code or reading disk.** In Step 6.1's own code the in-memory variable is `df_protac` and the threshold is `large_compound_range` — but it is saved as `df_bivalent.csv`/`.pkl`. `pd.read_pickle("../outputs/df_protac.pkl")` will fail. The UPS-filtered variant keeps the `protac` name: `df_protac_ubipathway.pkl`. A `df_bivalent.*` / `df_protac_ubipathway.*` left over from a v1.1 build has the same name but a different content (700 Da boundary, no `moa_call`); `load_modality_frames` refuses it. See §11h, §33b.
 
 12. **Step 6.1 depends on Step 5.5 having already run in the kernel.** `row_has_covalent_bond` and `covalent_bm_ids` are defined in the Step 5.5 cell. A fresh-kernel partial re-run that skips Step 5.5 raises `NameError`. Both are also exported from `scripts/notebook_helpers.py`.
 
@@ -1068,7 +1210,7 @@ skipped):
 |---|---|
 | `PAIR_KEYED_COLUMNS` — `{"<entity> - <bm>": ...}` | `residues_involvement_entityseq`, `residueCounts`, `avg_binding_conservation_per_entity`, `max_binding_conservation_per_entity`, `highly_conserved_binding_residues_per_entity`, `detailed_conservation_data_entityseq` |
 | `BM_KEYED_COLUMNS` — `{"<bm>": ...}` | `boundMoleculeIds_filtered`, `bm_interaction_profile` |
-| `ENTITY_KEYED_COLUMNS` — `{"<entity>": ...}` | `valid_entity_sequences_construct`, `protein_entity_to_chains_valid_int_only`, `protein_entity_to_uniprot_valid_int_only`, `protein_entity_to_uniprot_primary_valid_int_only`, `protein_entity_to_weight_valid_int_only`, `ubi_uniprots`, `other_uniprots`, and the four `*_pp_conservation*` columns |
+| `ENTITY_KEYED_COLUMNS` — `{"<entity>": ...}` | `valid_entity_sequences_construct`, `protein_entity_to_struct_chains_valid_int_only`, `protein_entity_to_author_chains_valid_int_only`, `protein_entity_to_uniprot_valid_int_only`, `protein_entity_to_uniprot_primary_valid_int_only`, `protein_entity_to_weight_valid_int_only`, `ubi_uniprots`, `other_uniprots`, and the four `*_pp_conservation*` columns |
 | `ENTITY_TO_BM_COLUMNS` — `{"<entity>": [bm, ...]}` | `valid_interacting_protein_entity_to_bm`, `entities_with_conservation` |
 | `CCD_KEYED_COLUMNS` — `{"<ccd>": ...}` | `frequency_in_pdb`, `valid_ligand_id_to_weight` |
 | `LIGAND_ENTITY_KEYED_COLUMNS` — `{"<ligand_entity>": ccd}` | `valid_shared_ligands`, `valid_ligand_entity_to_id` |
@@ -1428,6 +1570,10 @@ The pipeline's final cell writes a provenance stamp. It is the **only** place a 
 counts should be quoted from; every count in this file and in README.md is illustrative and
 drifts between runs — **and not only upward; see §27.**
 
+A v1.2 stamp adds `weight_bands_da` (`small_glues`, `large_compounds`, `mhook`) and `moa_size_exclusion_da`; its
+`pdb_release_date` is the `PDB_RELEASE_DATE` setting, not a date read from the clock. The example below is
+the v1.1.0 stamp, kept for orientation.
+
 ```json
 {
   "proxipdb_version": "1.1.0",
@@ -1441,7 +1587,8 @@ drifts between runs — **and not only upward; see §27.**
 }
 ```
 
-v1.1-build subset sizes, for orientation only (re-derive from the notebook):
+v1.1-build subset sizes, for orientation only (re-derive from the notebook; the v1.1 bands were glue
+200–700 Da and bivalent 700–1700 Da, v1.2 uses 150–600 Da and 600–1700 Da, so the counts do not carry over):
 
 | Subset | Broad | UPS-filtered |
 |--------|-------|--------------|
@@ -2402,3 +2549,360 @@ be read to the end. v1.1 splits it by audience, and the split is a contract, not
    table, so nothing is orphaned. The manuscript, the dataset-numbers record, the deposit guide and
    the publication reassessment are working documents kept **outside** the repository; nothing in
    the repository links to them.
+
+
+---
+
+## 32. v1.2 scope change — what code has to know
+
+v1.2 changes what the database *contains*, not just how it is computed. Three things follow for
+anyone writing code against it. Full reasoning: `claude/v1.2_design_notes.md`; what was built and
+verified: `claude/v1.2_implementation_record.md`.
+
+### 32a. One module owns the weight and accession rules
+
+`scripts/partner_scope.py` is the single source of the Step 2 weight floor, the UniProt accession
+filter and the partner classification. Step 2, both analysis notebooks and
+`scripts/gold_standard.py` all import it.
+
+This replaces mirrored constants, and the reason is §26a. `gold_standard.py` used to copy the
+pipeline's thresholds by hand under a comment saying they must match, "because a diagnostic that
+silently used a different threshold from the pipeline it diagnoses would be worse than no
+diagnostic at all". That is precisely what had happened: the diagnostic reimplemented a mutual-PPI
+test that *looked* like Step 2's but pooled accessions across the entry instead of testing each
+pair, and never implemented the weight test at all. Both copies parsed. They answered different
+questions, and three successive miss classes were mislabelled as a result.
+
+**Rule: do not restate a threshold that `partner_scope` already defines.** Import it.
+
+### 32b. `partner_class` — a peptide side is not a protein side
+
+The asymmetric floor admits a protein bound to a client peptide. Those entries are in scope, but
+the peptide side is **not comparable to a protein side** and must never be pooled with one.
+
+| Granularity | Column | Where it comes from |
+|---|---|---|
+| per site (one protein entity) | `partner_class` ∈ {`protein`, `peptide`, `below_floor`, `unknown`}, `entity_weight` | `extract_site_descriptors`, both analysis notebooks |
+| per entry | `has_peptide_partner`, `peptide_partner_entities` | `partner_scope.annotate_peptide_partners`, Step 6.1 |
+| per pair | `partner_class_a/b`, `partner_is_peptide`, `accession_status_a/b` | `pair_provenance`, Step 2 |
+
+**Use the right key for the frame's granularity.** `partner_class` is per-entity, so it cannot
+apply to `df_pisa`, `area_df` or `hbond_by_role` — those have no entity column. Use
+`stratify_by_peptide_partner` with the entry-level flag there. Applying `partner_class` to an
+entry-level frame fails silently: `== "protein"` masks everything out, and `!= "peptide"` masks
+nothing, so it looks like stratification and is not.
+
+Why it matters, concretely: a peptide contributes fewer interface residues *by construction*, so
+pooling biases residue counts, interface composition, hydrophobicity and conservation in a
+direction unrelated to mechanism. And it does not bias both arms equally — a client phosphopeptide
+is annotated as the **target**, so the stratum lands almost entirely in `role == "target"` and
+skews the UPS-vs-target comparison specifically.
+
+`unknown` and `below_floor` sites are withheld from **both** strata by
+`split_by_partner_class`. Defaulting an unweighted site into one would make a missing value look
+like a measurement — §25d's empty-list contract applied to the weight map.
+
+**The stratum is more redundant than its size suggests.** In the gold-standard work 170 structures
+reduced to 14 independent systems, two of which held 132 of them, and 12 of the 14 are 14-3-3. Use
+`partner_class_report`, which prints the system count beside the site count, and never quote a site
+count as evidence on its own.
+
+### 32c. Additional gotchas
+
+*These belong in §16's list; they are collected here for the v1.2 release and should be folded in
+at the next pass over that section.*
+
+**28. An all-`ambiguous` or mostly-`no_ligand_atoms` `moa_call` column is a bug report, not a
+finding.** `moa_call` depends on `by_entity_ligand_atoms` from Step 5.5 (`begin["atom_names"]`). If a
+build carries no ligand atoms, every rule abstains and the calls are `ambiguous` with
+`moa_basis == "no_ligand_atoms"` — which is indistinguishable from a real result saying mechanisms
+cannot be resolved unless you read the basis. The Step 5.5 check cell splits the profiles into
+ligand atoms for two or more proteins / one / none (and, for none, "no protein contact mapped" vs
+"contacts mapped but no atom names") and asserts that at least one profile has atoms;
+`moa_classifier.format_moa_report` warns when the ambiguous share is high.
+
+**29. `NaN or {}` is `NaN`, so `(row.get(col) or {})` is unsafe for a column that may be missing
+from some rows.** The site frames are built by `pd.concat` over the three modality pickles, and
+pandas fills a column absent from one of them with `NaN`. A float is truthy, so `or {}` does not
+fire and `.items()` raises `AttributeError`, killing the whole extraction on one legacy row. Read
+such a column with `isinstance(x, dict)`, not `or`. This is gotcha 18 in a new place, and it was
+found by *executing* a patched extractor, not by parsing it.
+
+**30. `pd.to_numeric` raises on a dict or set and returns an array for a multi-element list.**
+Not every bad value coerces to `NaN`: `pd.to_numeric({})` raises `ValueError`, and a
+multi-element list yields an array whose `pd.isna` is ambiguous in a boolean context. Any weight
+coercion reading stored data should accept only scalars and single-element sequences and map
+everything else to `None` — `partner_scope.entity_weight_numeric` does.
+
+**31. An asymmetric floor cannot be evaluated against a running extremum.** `has_weight_qualifying_pair`
+used to track the largest per-pair minimum weight and compare it to the floor at the end, which is
+equivalent to a per-pair test only when the rule is symmetric. Under `max > 2000 and min > 300` a
+26 kDa + 433 Da pair (min 433) *qualifies* while a 1.5 kDa + 1.4 kDa pair (min 1400) does not — the
+two rank in the opposite order to how they qualify. Test each pair.
+
+**32. `accessions[0]` is both wrong and non-deterministic.** Sorted accession sets put
+`PRO_0000058606` before `P61981`, so a positional pick could key a processed-peptide entity by a
+UniProt chain-feature ID that no endpoint resolves — Step 5.3's name mapping and Step 5.6c's FASTA
+fetch both 404 on it. It is also order-dependent: the same entity keyed from a set, a Solr list and
+a sorted tuple gets three different accessions, splitting one (E3, target) system into several in
+`cluster_stats` and reintroducing pseudo-replication. Use
+`partner_scope.pick_primary_accession`, which sorts, prefers a real canonical accession, and
+returns `None` rather than a plausible-looking feature ID.
+
+**33. `size_excluded_bivalency` is a boolean column, not a `moa_call` value.** Earlier v1.2 builds
+returned `moa_call == "size_excluded_bivalency"` and `moa_basis == "size_prior"`. Code that still
+compares with either selects nothing and raises nothing, and a `.value_counts()` that used to show a
+large `size_excluded_bivalency` bar now has none. Use the column.
+
+**34. A cache that loads nothing must say why.** `0 entries from cache` was printed for Step 4 and for
+the ligand frequencies on a run with files of the right name on disk, and the output could not show
+whether the file was missing, written for another release, unreadable or fingerprinted differently.
+`ReleaseCache.describe()` now answers that for every step (§33d). The general rule is the one of §27b:
+a path that returns the same result for several different causes needs to report the cause.
+
+**35. The glue and bivalent sets overlap.** `df_small_glues` is built per entry from compounds of
+150–600 Da and `df_large` from compounds of 600–1700 Da, so an entry holding both can be in both
+(`glue_size_class = both` after the union). Adding the set sizes counts it twice.
+
+**36. `moa_call` is computed on the unpruned `df_final`.** `filter_by_residue_contacts` rewrites the
+bound-molecule dicts afterwards (§16 gotcha 5) and the call is not recomputed. Join frames on `pdb_id`
+and read the call from one frame; do not recompute it from a pruned `bm_interaction_profile`.
+
+**37. The Step 6.1 file names did not change between v1.1 and v1.2, but their content did.**
+`df_bivalent.pkl`, `df_protac_ubipathway.pkl` and `df_mhook*.pkl` from a v1.1 run are 700–1700 Da
+frames without `moa_call`; read as v1.2 files they would silently give the wrong PROTAC set. The
+loaders check for `moa_call` and `size_excluded_bivalency` for that reason. When you add a loader, do
+the same, or read through `scripts/modality_sets.py`.
+
+### 32d. §26's recommendation was tested and is superseded
+
+§26 names relaxing Step 2's mutual-PPI requirement as "the first thing to test". It was tested.
+Measured cost: **+13.5%** of Step 2 entries. Measured recall gain: **1** of the 178 curated
+structures that the pre-v1.1.1 diagnostic had attributed to it (see §26a for that
+misattribution). The requirement was not doing the work it was credited with.
+
+v1.2 relaxes it anyway — `require_mutual_ppi=False` is now the default — but on the conceptual
+ground that it is not the resource's claim: Step 4's instance-level `boundMoleculeId` test is.
+**Step 2b replaces it with assembly co-membership**, a weaker and better-founded check that the two
+proteins share a deposited biological assembly. A pair whose membership cannot be determined is
+**kept and counted**, never dropped: treating "unknown" as "not co-resident" would let an API
+outage shrink the database and report it as a filter result, which is the §27b pattern this project
+has now hit three times.
+
+The structures §26 was trying to explain were rejected by the **protein-weight floor** (§10, §32b),
+not by mutual PPI.
+
+---
+
+## 33. The release setting, the PDB caches and the 600 Da boundary
+
+Two things changed after the v1.2 mechanism call: how the pipeline decides which PDB release it
+belongs to, and where the glue / PROTAC boundary sits.
+
+### 33a. One release, one refetch switch, a cache per PDB-reading step
+
+A database is coherent with a PDB release only if everything retrieved from the PDB was retrieved
+for that release. Before v1.2 each step had its own date or its own switch (Step 1 had
+`FORCE_STEP1_REFETCH`, Step 5.6 derived a date from the clock), so one stale cache was enough to
+mix releases silently. Now two settings at the top of `ProxiPDB_pipeline.ipynb` govern everything:
+
+| Setting | Meaning |
+|---|---|
+| `PDB_RELEASE_DATE` | The wwPDB Wednesday release the build belongs to (ISO date). It names every cache file, is stored inside each file, and is written to `SNAPSHOT.json`. `BUILD_ID` equals it |
+| `FORCE_REFETCH` | `True` ignores every cache and retrieves everything again |
+
+`scripts/release_cache.py` implements them. Caches, all in `outputs/` as `<stem>_<release>.pkl`:
+
+| Step | Stem | Keyed by | Stored only if |
+|---|---|---|---|
+| 1 | `pdb_data` | the query | the crawl completed |
+| 2b | `assembly_membership_cache` | PDB ID | the request returned an answer |
+| 4 | `step4_binding_sites` | PDB ID + fingerprint of (`STEP4_MIN_RESIDUES`, protein entities, candidate ligands) | no request raised (`step4_failed_ids`) |
+| 5.1 | `ligand_frequency` | CCD code | the count was retrieved |
+| 5.5 | `bm_interactions` | PDB ID + fingerprint of (bridging bound molecules, author chain map, `BM_PARSER_VERSION`) | a profile came back for every bound molecule |
+| 5.5b | `ccd_bond_graph_cache` | CCD code | the graph was retrieved |
+| 5.6 | `compound_annotation_cache` | (CCD, endpoint) | the status is a real answer, not a timeout (§7d) |
+| 5.7 | `pisa_interfaces` | PDB ID + fingerprint of the chain map | status ∈ {`ok`, `no_interface`, `not_found`, `too_large`} |
+| 5.8 | `conservation` | PDB ID + fingerprint of sequences, residues and PISA residues | conservation data was available |
+
+Rules that follow from this:
+
+- **A changed input is a miss, not a stale hit.** Change an upstream filter and the affected entries
+  are retrieved again; unchanged ones are reused.
+- **A failed request is never cached.** A timeout looks identical to an empty answer (§27b), so
+  caching it would turn a network blip into a permanent "no data".
+- **A cache written for another release is not read.** A new release starts empty; the old files stay.
+- **The date is a label, not a time machine.** PDBe serves only its current release. Retrieving fresh
+  data under an older date would mislabel it, so the settings cell warns when the date is not a
+  Wednesday, lies after the latest release, or is older than the latest release with no cache on disk.
+- **Step 5.6c's numbering cache stays unversioned** (`uniprot_numbering_cache.pkl`) because the
+  analysis notebooks read it by that name; it honours `FORCE_REFETCH`. UniProt requests (Step 5.3) are
+  not covered by `PDB_RELEASE_DATE`.
+- Step 4's worker is positional, so the frame it receives may be a subset (the entries without a
+  valid cache entry).
+
+Old unversioned caches (`compound_annotation_cache.pkl`, `assembly_membership_cache.pkl`,
+`ccd_bond_graph_cache.pkl`) are no longer read. `pdb_data_<release>.pkl` is looked up under the date
+you set: if the notebook last ran with a different date, the file for the new date is retrieved.
+
+### 33b. The 600 Da boundary and the names of the Step 6.1 frames
+
+| v1.1 | v1.2 |
+|---|---|
+| `df_mglue` 150–700 Da | `df_small_glues` 150–600 Da (every call) + `df_large_glues` (>600 Da, `glue_like`) |
+| `df_protac` (saved `df_bivalent`) 700–1700 Da | `df_protac` (saved `df_bivalent`) >600 Da, `bivalent_like` / `ambiguous` — **same names, different content** |
+| `df_protac_ubipathway` | `df_protac_ubipathway` — same name, different content |
+| `df_strong_protac_rescued`, `protac_range` | `df_strong_protac_rescued`; `protac_range` → `large_compound_range` |
+
+An intermediate v1.2 build called the bivalent frames `df_potential_*`. That was reverted: a weight
+cannot show bivalency, but the content filter (`moa_call`) now does what the word was hedging.
+
+Why 600: the smallest bivalent PROTAC known is about 650 Da, so a compound under 600 Da is not
+bivalent on size grounds, and 700 Da sat inside the range where bivalent molecules exist. A molecular
+weight cannot show bivalency; `moa_call` is the contact-based evidence (§11h).
+
+Step 5.5b's size prior is a setting, `MOA_SIZE_EXCLUSION_DA` (default 600, strict `<`), so the rule
+text, the classifier and the weight-band cross-tabulation always report the value in use. It is
+deliberately the same number as `small_glue_range[1]`; Step 6.1 prints a warning if they differ. Change
+both together, and `scripts/notebook_helpers.py` with them.
+
+Compatibility: because the file names did not change, a v1.1 `outputs/` folder holds
+`df_bivalent.*`, `df_protac_ubipathway.*` and `df_mhook*.*` that look like v1.2 files but have
+no `moa_call` / `size_excluded_bivalency` column and a different weight band. They are recognised by
+the missing column: `scripts/modality_sets.py` raises ("written by a pipeline older than v1.2"),
+`external_validation` and `keyword_search_comparison` skip them with a message. Re-run Step 5.5b and
+Step 6.1 (which overwrites them) or delete them. Analysis-notebook outputs stay as saved until the
+notebooks are re-run.
+
+### 33c. Chain IDs: label and author
+
+A PDB chain has two IDs. The **label** ID (`struct_asym_id`, mmCIF `label_asym_id`) is assigned by
+the PDB; the **author** ID (`auth_asym_id`, the Solr index field `chain_id`) is the depositor's
+("A", "o7", "A-1"). They are often equal and often not. `bound_molecule_interactions` reports
+author IDs (the ligand's own chain is named there too); PISA reports label IDs.
+
+On the first full v1.2 build, Step 5.5 matched contacts to entities with the label IDs, so
+48,369 of 106,153 profiles (46%) had no mapped contact, 48,357 of them with chain IDs that matched no
+entity, and Step 5.5b called them `no_ligand_atoms`.
+
+Fix: Step 1 now retrieves `chain_id` next to `struct_asym_id` and stores it as `auth_asym_id` on each
+entity record (no further PDB request). Step 3 builds two entity maps from it, each as
+`{entity_id: [chain, ...]}` with identical keys:
+
+| Map | Columns | Used by |
+|-----|---------|---------|
+| label IDs | `protein_entity_to_struct_chains_all` / `_valid_int_only` | Step 5.7 PISA; the analysis notebooks' per-site `chain_ids` |
+| author IDs | `protein_entity_to_author_chains_all` / `_valid_int_only` | Step 5.5 contact → entity matching |
+
+The `_valid_int_only` columns are the `_all` columns restricted to the validated interacting
+entities, as before. The former `protein_entity_to_chains_*` columns were renamed to
+`protein_entity_to_struct_chains_*`; the analysis notebooks, `notebook_helpers.ENTITY_KEYED_COLUMNS`
+and the patch scripts follow.
+
+Consequences for a rerun: a cached `pdb_data_<release>.pkl` written before this change has no
+`auth_asym_id`; the Step 1 cache cell stops with an error asking for one `FORCE_REFETCH = True` run.
+Steps 2 to 5 then have to be re-run. The `bm_interactions` cache is fingerprinted on the author map,
+so profiles whose label and author IDs are equal are reused and the rest are retrieved again. The
+Step 5.5 check cell prints example unmatched chains next to the registered author chains, so a
+remaining mismatch is visible. 
+**First run after the fix.** Profiles with no mapped contact fell from 48,369 to 18,160 of 106,191
+(18,148 with unmatched chain IDs); 87,892 now carry ligand atoms for two or more proteins. The
+diagnostic examples showed the rest: the endpoint names a symmetry-related copy of a chain with a
+suffix (`B_2`, `A_3`) while the entity map holds `B`, `A`. `resolve_contact_chain` matches the exact
+ID first and then removes a trailing `_<digits>`, so a copy is attributed to the entity of its chain
+and an author ID that itself contains an underscore still matches. `by_entity_residues` merges a
+chain and its copies per entity by residue number, as it already merged the chains of a homodimer;
+the `chain_id` stored is the first one seen. Cached profiles from the run before this change would
+be reused (same chain map), which is why `BM_PARSER_VERSION` joined the cache fingerprint.
+
+### 33d. Cache diagnostics, checkpointing and the UniProt names file
+
+**Observed.** On the run of 2026-11-11 Step 4 reported `0 entries from cache, 13,331 retrieved
+[step4_binding_sites_2026-11-11.pkl]` and the ligand frequencies `0 from cache, 2,940 retrieved
+[ligand_frequency_2026-11-11.pkl]`, although files with those names were in `outputs/`. The output
+does not show why, so the cause is not established. A cache is not read when its file is missing,
+was written for another release (the release is stored inside the file, so a renamed file is
+ignored), is not a release cache (an earlier version of the pipeline wrote another format), could
+not be unpickled (for example a file cut short by an interrupted run), or when `FORCE_REFETCH` is
+set; for Step 4 and Step 5.5 an entry is also retrieved again when its input fingerprint changed.
+
+**What changed.**
+
+- `release_cache(stem)` in the settings cell prints `cache <describe()>` for each step: entries
+  loaded, `FORCE_REFETCH`, file unreadable (with the error), file not a release cache, file for
+  release X while Y is set, or no file yet (listing the files for other releases that exist and are
+  not used). `ReleaseCache.status`, `.describe()` and `.other_release_files()` are in
+  `scripts/release_cache.py`.
+- The summary of a retrieval has a fifth count, `n_changed`: entries that were cached but computed
+  from other inputs and therefore retrieved again. `0 from cache` with a large `n_changed` is a
+  fingerprint change, not a missing file.
+- `retrieve_rows_cached(chunk_size=1000)` retrieves the missing rows in chunks and writes the cache
+  file after each chunk (atomic write). Steps 4 and 5.5 use it, so an interrupted run resumes.
+  The failed-request rule of §33a is unchanged: a record that may be the product of a failed request
+  is never stored.
+- Step 5.3 keeps `accession_to_entry_name` in `outputs/uniprot_entry_names.pkl`
+  (`scripts/uniprot_names.py`: `load_names`, `save_names`, `fetch_entry_names`, `get_entry_names`).
+  Only the accessions missing from the file are requested, in chunks of 200, with the file written
+  after each answered chunk. Only names UniProt returned are stored, so an accession for which a
+  request failed or that is obsolete is asked for again on the next run. The file has no release in
+  its name: an entry name belongs to UniProt, not to a PDB build. `FORCE_REFETCH` ignores it, like
+  every cache.
+
+### 33e. The mechanism call for every molecule, and the final subsets
+
+**Why.** In the first design every bridging compound below 600 Da was *called*
+`size_excluded_bivalency`, so no small compound had a glue-or-bivalent assessment and the size
+prior could not be tested. Now the contact rules (§11h) are applied to every compound, and the size
+enters only as a true/false label next to the call. The label is then a check: a compound too small
+to be bivalent should come out `glue_like`, and the ones that do not are listed in
+`dataset_analysis.ipynb` §2b.
+
+**Cost.** No additional API call: the contact records (Step 5.5) are fetched for every bridging bound
+molecule, and the bond graph (PDBe chemical-component endpoints, cached per CCD) is now fetched for
+all of them, which for the small compounds it already was for those present in the cache; the rule
+evaluation is local, about 1.3 s per 20,000 bound molecules.
+
+**Semantics.**
+
+| Item | Rule |
+|---|---|
+| `moa_call` | `glue_like` / `bivalent_like` / `ambiguous`, for every entry; weight is not an input |
+| `size_excluded_bivalency` | entry value `True` only if every bridging bound molecule is lighter than `MOA_SIZE_EXCLUSION_DA`; unknown weight counts as not small; each `moa_per_bm` record carries its own `size_excluded` flag |
+| `moa_basis` | `atom_geometry`, `secondary_evidence`, `inconclusive`, `no_ligand_atoms` |
+| entry pool | bound molecules that are not size-excluded; if all are, all of them |
+| entry decision | within the pool, a decided call; `atom_geometry` over `secondary_evidence`, then more touched ligand atoms, then the lower `bm_id`; no decided call → `ambiguous` |
+| `moa_bm_disagreement` | the whole entry's bound molecules reached different decided calls |
+
+A large compound therefore decides an entry that also holds a small fragment, and the small fragment
+cannot outvote it.
+
+**Final subsets (Step 6.1).**
+
+| Frame (file) | Weight | Selection |
+|---|---|---|
+| `df_small_glues` | 150–600 Da | all `moa_call` values (formerly `df_mglue`) |
+| `df_large_glues` | 600–1700 Da | `moa_call == glue_like` and not `size_excluded_bivalency` |
+| `df_bivalent` (in memory `df_protac`) | 600–1700 Da | `moa_call` `bivalent_like` or `ambiguous`, not size-excluded |
+| `df_mhook` | 150–1700 Da | covalent bond — unchanged |
+
+Every one has a `*_ubipathway` variant (`df_protac_ubipathway` for the bivalent set).
+`ambiguous` stays on the bivalent side: a compound above 600 Da whose contacts do not show one shared
+face is not called a glue. The step asserts that `df_large` is partitioned by the two selections
+and prints a warning if an entry carries `size_excluded_bivalency = True` in the >600 Da set (weight
+bands and label then disagree). The union of the large glues and the bivalent set is the old
+600–1700 Da set; the small set is the old glue set. The rescue pools of §11j now feed `df_small_glues` and `df_large`
+(by weight) and the large rescues are sorted by the call with the rest.
+
+`notebook_helpers` exports `small_glue_range`, `large_compound_range` and `mhook_range` (the old
+`mglue_range` and `protac_range` are gone); `SNAPSHOT.json` records them under
+`weight_bands_da` as `small_glues`, `large_compounds` and `mhook`.
+
+**Names.** The bivalent frames are `df_protac` (in memory) and `df_bivalent.pkl` /
+`df_protac_ubipathway.pkl` (on disk), as in v1.1; an intermediate v1.2 build had `df_potential_*`
+and was reverted (§33b). The content is the mechanism-restricted set, so a v1.1 file of the same name
+is detected by its missing `moa_call` column, and `load_modality_frames` is the single place that
+knows the file names.
+
+**To adopt.** Re-run from Step 5.5b (the Step 5.5 profiles are reused from their cache), then Step
+6.1; the later steps pick the `moa_*` columns up from `df_final`. Old `df_mglue*` files in
+`outputs/` are stale. The analysis notebooks need a re-run for new numbers (§15b).
