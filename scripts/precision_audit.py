@@ -101,9 +101,31 @@ FP_REASONS: dict[str, str] = {
         "the ligand sits in one protein's pocket and merely grazes the other",
     "annotation_error":
         "the PDBe annotation the pipeline relied on is wrong",
+    # --- new in v1.2 (§2.6) ------------------------------------------------
+    "peptide_additive":
+        "the small partner is a crystallisation additive, purification tag, "
+        "linker or expression-construct remnant rather than a biological "
+        "client peptide — the false-positive population the v1.2 asymmetric "
+        "weight floor admits, and the price of the scope change that "
+        "recovers 14-3-3 and auxin/TIR1 complexes (§2.1). DISTINGUISH FROM "
+        "`single_protein_pocket`: use that one when the small partner is a "
+        "real protein the ligand merely grazes, and this one when the "
+        "partner itself does not belong in a ternary complex at all. The "
+        "two have different remedies — a contact threshold versus a weight "
+        "floor — so conflating them would hide which lever to pull",
     "other":
         "something else; put it in verdict_note",
 }
+
+#: False-positive reasons only a v1.2-scope build can produce.
+#:
+#: Tracked separately so the audit can price the scope change on its own
+#: instead of folding it into one precision figure. The v1.1 and v1.2 samples
+#: are drawn from different populations — v1.2 admits entries v1.1 could not
+#: contain — and §29b already requires both samples to be reported rather than
+#: merged. A single pooled number would move for two reasons at once and could
+#: not be attributed to either.
+V12_SCOPE_FP_REASONS = frozenset({"peptide_additive"})
 
 #: Column the adjudicator fills, plus the ones they may fill.
 ADJUDICATION_COLUMNS = ("verdict", "fp_reason", "verdict_note",

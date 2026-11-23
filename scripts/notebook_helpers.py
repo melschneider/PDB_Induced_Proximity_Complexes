@@ -17,12 +17,39 @@ from collections import Counter, defaultdict
 
 import pandas as pd
 
-# --- Filter thresholds (from notebook cell 108) ---
+try:                                    # the mechanism columns of a restricted row
+    from scripts.moa_classifier import restrict_moa as _moa_restrict
+except ImportError:                     # pragma: no cover  (run with scripts/ on sys.path)
+    from moa_classifier import restrict_moa as _moa_restrict
+
+# --- Filter thresholds (mirroring pipeline Step 6.1) ---
 MIN_RESIDUE_CONTACTS = 2
 lig_freq_threshold_60 = 60
-mglue_range = (200, 700)
-protac_range = (700, 1700)
-mhook_range = (200, 1700)
+
+# Standalone copies of the pipeline's Step 6.1 values, for notebooks that subset
+# without re-running the pipeline. They MUST be changed together with Step 6.1: a
+# helper module that applied one boundary while the pipeline applied another would
+# produce two differently-scoped `df_small_glues` frames with the same name, and nothing
+# would report the difference.
+#
+# Small / large boundary: 600 Da. It is also the default size label of the
+# mechanism-of-action call (Step 5.5b `MOA_SIZE_EXCLUSION_DA`, which sets
+# `size_excluded_bivalency`), so a compound labelled too small to be bivalent is
+# never in the large set. The smallest known bivalent PROTAC is roughly 650 Da.
+#
+# Glue floor: 150 Da, the lower bound of Step 1's `compound_weight:[150 TO 1700]`
+# retrieval and Step 2's `ligand_weight > 150`. A higher floor would drop
+# validated entries at subsetting with no record; auxin (175 Da), one of the two
+# canonical natural molecular glues, would be excluded by it alone.
+#
+# The 600-1700 Da compounds are sorted by `moa_call` (Step 5.5b): `glue_like`
+# -> large glues; `bivalent_like` / `ambiguous` -> PROTAC / bivalent
+# (weight alone cannot show that a compound is bivalent).
+small_glue_range = (150, 600)
+large_compound_range = (600, 1700)
+mhook_range = (150, 1700)    # the full small + large range, so it must
+                             # move with the two ranges above or stop being the
+                             # union it is documented as
 
 # Interaction types that mark a strong / specific single-residue contact.
 PI_ITYPES = frozenset({"aromatic", "FT", "ET", "OT", "CARBONPI", "DONORPI", "AMIDERING"})
@@ -65,7 +92,8 @@ BM_KEYED_COLUMNS = (
 # {"<entity_id>": ...} — dropped when the protein entity falls below threshold
 ENTITY_KEYED_COLUMNS = (
     "valid_entity_sequences_construct",
-    "protein_entity_to_chains_valid_int_only",
+    "protein_entity_to_struct_chains_valid_int_only",
+    "protein_entity_to_author_chains_valid_int_only",
     "protein_entity_to_uniprot_valid_int_only",
     "protein_entity_to_uniprot_primary_valid_int_only",
     "protein_entity_to_weight_valid_int_only",
@@ -132,12 +160,26 @@ def surviving_contacts(residue_counts, min_residues, require_all_entities=False)
     return kept_bm_ids, kept_entity_ids, kept_pair_keys
 
 
-def _prune_row(row, min_residues, require_all_entities):
+def _prune_row(row, min_residues, require_all_entities, only_bms=None):
     """Rewrite one row's dict columns to the surviving contacts. Returns None if the
-    row retains no bridging bound molecule at this threshold."""
+    row retains no bridging bound molecule at this threshold.
+
+    ``only_bms`` (an iterable of boundMoleculeIds) additionally restricts the row to
+    those bound molecules: every bound-molecule-, entity- and CCD-keyed column is
+    rewritten to them alone, entities that contact only other bound molecules drop out,
+    and the mechanism-of-action fields (``moa_*``) are derived again from the kept
+    molecules' own per-molecule results, so the row's call is the call of its molecule.
+    Step 6.1 uses this to put an entry into every subset one of its bound molecules
+    belongs to, holding only that molecule.
+    """
     kept_bms, kept_entities, kept_pairs = surviving_contacts(
         row.get("residueCounts"), min_residues, require_all_entities
     )
+    if only_bms is not None:
+        _only = {str(b) for b in only_bms}
+        kept_bms = {b for b in kept_bms if str(b) in _only}
+        kept_pairs = {k for k in kept_pairs if k.split(" - ")[1] in kept_bms}
+        kept_entities = {k.split(" - ")[0] for k in kept_pairs}
     if not kept_bms:
         return None
 
@@ -179,6 +221,12 @@ def _prune_row(row, min_residues, require_all_entities):
                 if v.get("boundMoleculeId") in kept_bms
                 and v.get("protein_entity") in kept_entities
             }
+
+    # A row restricted to chosen bound molecules carries the mechanism call of THOSE molecules:
+    # `moa_per_bm` is cut to them and the entry-level fields (call, basis, moa_bm_id,
+    # moa_ccd_code, evidence, size flag, disagreement) are derived again from what is left.
+    if only_bms is not None and isinstance(row.get("moa_per_bm"), (list, tuple)):
+        row.update(_moa_restrict(row.get("moa_per_bm"), kept_bms))
 
     # Topology labels must be recomputed: dropping a sub-threshold protein can turn a
     # higher-order complex back into a classic 3-body one.

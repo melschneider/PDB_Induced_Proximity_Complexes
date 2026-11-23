@@ -242,6 +242,7 @@ def fetch_all_compound_annotations(
     retry_workers: int = 3,
     session=None,
     progress: bool = True,
+    reuse_cached: bool = False,
 ) -> tuple[dict[str, dict[str, Any]], dict]:
     """
     Fetch all compound endpoints for every CCD, stably.
@@ -270,6 +271,16 @@ def fetch_all_compound_annotations(
     build_id
         Recorded on each cache entry. Use the pipeline's version or commit so
         :func:`cache_age_report` can say which build last refreshed a value.
+    reuse_cached
+        When True, a (ccd, endpoint) that the cache already holds as ``ok`` or
+        ``not_found`` **for this same ``build_id``** is not requested again. PDBe's
+        compound data does not change within a PDB release, so re-fetching all
+        4 x N requests on every re-run of an unchanged release is pure cost (and
+        the requests that fail every time, such as a handful of oversized
+        ``interactions`` payloads, are the only ones worth retrying). Entries
+        written for another build, and ``error`` results, are always requested.
+        Default False keeps the original behaviour (fetch everything, cache as
+        fallback only).
     """
     endpoints = endpoints or PDBE_ENDPOINTS
     ccd_codes = [c for c in dict.fromkeys(ccd_codes) if c]      # de-dup, keep order
@@ -299,11 +310,27 @@ def fetch_all_compound_annotations(
     tasks = [(ccd, ep, url.format(ccd=ccd.upper()))
              for ccd in ccd_codes
              for ep, url in endpoints.items()]
-    if progress:
+
+    # --- reuse: skip what this build already answered ----------------------
+    reused: set[tuple[str, str]] = set()
+    if reuse_cached and cache:
+        for ccd, ep, _ in tasks:
+            e = cache.get((ccd.upper(), ep))
+            if (e is not None and e.status in ("ok", "not_found")
+                    and (build_id is None or e.build_id == build_id)):
+                results[ccd][ep] = e.payload
+                status[(ccd, ep)] = "ok_from_cache" if e.status == "ok" else "not_found"
+                reused.add((ccd, ep))
+        tasks = [t for t in tasks if (t[0], t[1]) not in reused]
+        if progress:
+            print(f"  reusing {len(reused):,} cached answers for this build; "
+                  f"{len(tasks):,} request(s) left to make")
+    if progress and tasks:
         print(f"  fetching {len(tasks):,} compound-endpoint requests "
               f"({len(ccd_codes):,} CCDs x {len(endpoints)} endpoints), "
               f"{max_workers} workers, {timeout}s timeout, retries on")
-    _sweep(tasks, max_workers)
+    if tasks:
+        _sweep(tasks, max_workers)
 
     n_err_first = sum(1 for v in status.values() if v == "error")
 
@@ -327,6 +354,9 @@ def fetch_all_compound_annotations(
     if cache is not None:
         for (ccd, ep), st in list(status.items()):
             key = (ccd.upper(), ep)
+            if (ccd, ep) in reused:
+                n_from_cache += 1            # already in the cache; nothing to write
+                continue
             if st in ("ok", "not_found"):
                 cache[key] = CacheEntry(payload=results[ccd][ep], status=st,
                                         build_id=build_id)

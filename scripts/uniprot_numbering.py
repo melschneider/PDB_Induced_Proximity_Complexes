@@ -134,6 +134,13 @@ DEFAULT_MIN_LETTER_AGREEMENT = 0.9
 # block are reported as unmapped, which is the conservative outcome.
 DEFAULT_MIN_BLOCK = 5
 
+# HTTP statuses that mean "UniProt did not answer", as opposed to "UniProt says
+# there is no such sequence". Only the second is a fact about the accession; the
+# first says nothing about it and must be retried, never recorded as unavailable.
+# A 2026-11 build recorded 2,189 of 2,306 requests refused with 429 as
+# "unavailable", which left 98.9 % of sites unconvertible.
+TRANSIENT_STATUSES = frozenset({429, 500, 502, 503, 504})
+
 # Where the pipeline writes the cache, and the message every offline failure
 # points at. Kept here so the instruction is in one place.
 DEFAULT_CACHE_PATH = "../outputs/uniprot_numbering_cache.pkl"
@@ -230,7 +237,10 @@ class NumberingBridge:
                  min_block: int = DEFAULT_MIN_BLOCK,
                  timeout: int = 20,
                  sleep: float = 0.1,
-                 verbose: bool = True):
+                 verbose: bool = True,
+                 max_retries: int = 3,
+                 retry_pause: float = 2.0,
+                 circuit_breaker: int = 8):
         self.cache_path = cache_path
         self.allow_fetch = allow_fetch
         self.use_sifts = use_sifts
@@ -239,12 +249,19 @@ class NumberingBridge:
         self.timeout = timeout
         self.sleep = sleep
         self.verbose = verbose
+        self.max_retries = max_retries          # per accession, on a transient failure
+        self.retry_pause = retry_pause          # first pause (s); doubles each retry
+        self.circuit_breaker = circuit_breaker  # consecutive refusals that end a pass
 
         self._session = session
         self._uniprot_seq: Dict[str, str] = {}      # acc → canonical sequence
         self._maps: Dict[Tuple[str, int], Dict[int, int]] = {}   # (acc, seq hash) → map
         self._sifts: Dict[str, dict] = {}           # pdb_id → raw SIFTS payload
+        # PERMANENT failures only (404 and the like): UniProt answered and said no.
+        # Not persisted. A transient failure (429, 5xx, timeout) is never put here.
         self._failed_fetch: Set[str] = set()
+        # Accessions whose last attempt got no answer; retried by the next prefetch.
+        self._refused: Set[str] = set()
         self.n_fetched = 0
 
         if cache_path and os.path.exists(cache_path):
@@ -261,6 +278,19 @@ class NumberingBridge:
             if self.verbose:
                 print(f"  numbering cache loaded: {len(self._uniprot_seq)} sequences, "
                       f"{len(self._maps)} maps  ({os.path.basename(path)})")
+            # An EMPTY map is never kept. One stored while its sequence was missing
+            # (an earlier run that UniProt rate-limited) outlives that gap: the
+            # sequence arrives later in the SAME run, the cached {} is returned
+            # instead of a rebuild, and every site of that accession is reported
+            # "unavailable". Dropping only the empties whose sequence is held at
+            # load time was not enough: it missed the accessions whose sequences
+            # are fetched afterwards (2,206 of 7,219 in the 2026-11-13 run, 27% of
+            # sites). A genuinely empty map is recomputed to empty, which is cheap.
+            stale = [k for k, v in self._maps.items() if not v]
+            for k in stale:
+                del self._maps[k]
+            if stale and self.verbose:
+                print(f"  dropped {len(stale)} empty maps (rebuilt on demand, local CPU only)")
         except Exception as exc:                                  # pragma: no cover
             print(f"  ⚠  numbering cache unreadable ({exc}); starting empty.")
 
@@ -270,10 +300,12 @@ class NumberingBridge:
         if not path:
             return
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-        with open(path, "wb") as fh:
+        tmp = path + ".tmp"
+        with open(tmp, "wb") as fh:
             pickle.dump({"uniprot_seq": self._uniprot_seq,
-                         "maps": self._maps,
+                         "maps": {k: v for k, v in self._maps.items() if v},  # never persist {}
                          "sifts": self._sifts}, fh)
+        os.replace(tmp, path)             # atomic: an interrupted save cannot truncate the cache
         if self.verbose:
             print(f"  numbering cache saved: {len(self._uniprot_seq)} sequences, "
                   f"{len(self._maps)} maps  -> {path}")
@@ -286,8 +318,26 @@ class NumberingBridge:
             self._session = requests.Session()
         return self._session
 
+    @staticmethod
+    def _retry_after(resp) -> float:
+        """Seconds named by a Retry-After header, or 0 (HTTP-date form is ignored)."""
+        try:
+            return max(0.0, float(resp.headers.get("Retry-After", 0)))
+        except Exception:
+            return 0.0
+
     def uniprot_sequence(self, accession: str) -> str:
-        """Canonical sequence for ``accession`` (``""`` when unavailable)."""
+        """Canonical sequence for ``accession`` (``""`` when unavailable).
+
+        Returns ``""`` for two different reasons, kept apart on purpose:
+
+        * UniProt answered and there is no sequence (404 and similar): the
+          accession goes into ``_failed_fetch`` and is not asked for again.
+        * UniProt did NOT answer (429, 5xx, timeout, connection error) after
+          ``max_retries`` pauses: the accession goes into ``_refused`` and is asked
+          for again by the next :meth:`prefetch`. It is never recorded as
+          unavailable, because nothing was learnt about it.
+        """
         acc = str(accession or "").split("-")[0].strip()
         if not acc:
             return ""
@@ -297,49 +347,120 @@ class NumberingBridge:
             return ""
         if not self.allow_fetch:
             return ""          # read-only bridge: the cache is the whole truth
-        try:
-            resp = self.session.get(UNIPROT_FASTA_URL.format(acc=acc),
-                                    timeout=self.timeout)
-            self.n_fetched += 1
-            if resp.status_code == 200 and resp.text.startswith(">"):
-                seq = "".join(resp.text.splitlines()[1:]).strip()
-                self._uniprot_seq[acc] = seq
-                time.sleep(self.sleep)
-                return seq
-            self._failed_fetch.add(acc)
-            if self.verbose:
-                print(f"  ⚠  UniProt sequence unavailable for {acc} "
-                      f"(HTTP {resp.status_code})")
-        except Exception as exc:
-            self._failed_fetch.add(acc)
-            if self.verbose:
-                print(f"  ⚠  UniProt fetch failed for {acc}: {exc}")
+
+        status = None
+        for attempt in range(self.max_retries + 1):
+            retry_after = 0.0
+            try:
+                resp = self.session.get(UNIPROT_FASTA_URL.format(acc=acc),
+                                        timeout=self.timeout)
+                self.n_fetched += 1
+                status = resp.status_code
+                if status == 200 and resp.text.startswith(">"):
+                    seq = "".join(resp.text.splitlines()[1:]).strip()
+                    self._uniprot_seq[acc] = seq
+                    self._refused.discard(acc)
+                    time.sleep(self.sleep)
+                    return seq
+                if status not in TRANSIENT_STATUSES:
+                    self._failed_fetch.add(acc)       # a real answer: no such sequence
+                    self._refused.discard(acc)
+                    if self.verbose:
+                        print(f"  ⚠  UniProt sequence unavailable for {acc} "
+                              f"(HTTP {status})")
+                    return ""
+                retry_after = self._retry_after(resp)
+            except Exception:
+                status = None                         # timeout / connection error
+            if attempt < self.max_retries:
+                if status == 429:                     # slow down for the rest of the run
+                    self.sleep = min(max(self.sleep * 2, 0.25), 2.0)
+                time.sleep(min(max(retry_after, self.retry_pause * 2 ** attempt), 120.0))
+
+        self._refused.add(acc)
+        if self.verbose:
+            print(f"  ⚠  UniProt did not answer for {acc} "
+                  f"({'HTTP ' + str(status) if status else 'no response'}) after "
+                  f"{self.max_retries + 1} attempts; NOT recorded as unavailable, "
+                  f"will be retried")
         return ""
 
-    def prefetch(self, accessions: Iterable[str]) -> None:
-        """Fetch every accession's canonical sequence (progress printed)."""
+    def pending(self, accessions: Iterable[str]) -> List[str]:
+        """Accessions with neither a held sequence nor a definitive 'no such sequence'."""
         accs = sorted({str(a).split("-")[0].strip() for a in accessions if a})
-        todo = [a for a in accs
+        return [a for a in accs
                 if a not in self._uniprot_seq and a not in self._failed_fetch]
+
+    @property
+    def refused(self) -> List[str]:
+        """Accessions whose last attempt got no answer (sorted)."""
+        return sorted(self._refused)
+
+    def _prefetch_pass(self, accs: List[str]) -> None:
+        todo = self.pending(accs)
         if not todo:
-            if self.verbose:
-                print(f"  all {len(accs)} canonical sequences already cached")
-            return
-        if not self.allow_fetch:
-            if self.verbose:
-                print(f"  ⚠  {len(todo)} of {len(accs)} canonical sequences are "
-                      f"not in the cache; re-run {PIPELINE_STEP}")
             return
         if self.verbose:
             print(f"  fetching {len(todo)} canonical sequences "
                   f"({len(accs) - len(todo)} already cached)…")
+        consecutive = 0
         for i, acc in enumerate(todo, 1):
             self.uniprot_sequence(acc)
+            consecutive = consecutive + 1 if acc in self._refused else 0
+            if self.circuit_breaker and consecutive >= self.circuit_breaker:
+                if self.verbose:
+                    print(f"  ⚠  {consecutive} requests in a row went unanswered; "
+                          f"ending this pass ({len(todo) - i} not attempted)")
+                break
             if self.verbose and i % 25 == 0:
                 print(f"    {i}/{len(todo)}")
         if self.verbose:
             print(f"  done ({len(self._uniprot_seq)} sequences held, "
-                  f"{len(self._failed_fetch)} unavailable)")
+                  f"{len(self._failed_fetch)} unavailable, "
+                  f"{len(self.pending(accs))} still to fetch)")
+
+    def prefetch(self, accessions: Iterable[str],
+                 retry_rounds: int = 0,
+                 round_pause: float = 30.0) -> dict:
+        """Fetch every accession's canonical sequence (progress printed).
+
+        With ``retry_rounds > 0`` the accessions UniProt did not answer are asked
+        for again, alone, after a pause that doubles each round (``round_pause``,
+        capped at 300 s). A pass ends early after ``circuit_breaker`` unanswered
+        requests in a row, so a rate-limit storm costs a pause, not hours of
+        per-request retries.
+
+        Returns ``{"requested", "held", "unavailable", "pending", "n_fetched"}``;
+        ``pending`` counts accessions still without an answer, which a caller
+        that needs complete coverage must treat as a failure.
+        """
+        accs = sorted({str(a).split("-")[0].strip() for a in accessions if a})
+        if not self.pending(accs):
+            if self.verbose:
+                print(f"  all {len(accs)} canonical sequences already cached")
+        elif not self.allow_fetch:
+            if self.verbose:
+                print(f"  ⚠  {len(self.pending(accs))} of {len(accs)} canonical "
+                      f"sequences are not in the cache; re-run {PIPELINE_STEP}")
+        else:
+            self._prefetch_pass(accs)
+            for rnd in range(1, retry_rounds + 1):
+                if not self.pending(accs):
+                    break
+                pause = min(round_pause * 2 ** (rnd - 1), 300.0)
+                if self.verbose:
+                    print(f"\n  {len(self.pending(accs))} accession(s) without an answer "
+                          f"(round {rnd}/{retry_rounds}); waiting {pause:.0f}s, then "
+                          f"asking again for only those")
+                time.sleep(pause)
+                self._prefetch_pass(accs)
+        return {
+            "requested": len(accs),
+            "held": sum(1 for a in accs if a in self._uniprot_seq),
+            "unavailable": sum(1 for a in accs if a in self._failed_fetch),
+            "pending": len(self.pending(accs)),
+            "n_fetched": self.n_fetched,
+        }
 
     # -- maps --------------------------------------------------------------- #
     def entity_to_uniprot_map(self,
@@ -362,7 +483,10 @@ class NumberingBridge:
 
         unp = self.uniprot_sequence(acc).upper()
         if not unp:
-            self._maps[key] = {}
+            # No sequence is not a property of the construct, so it is NOT cached:
+            # an empty map stored here outlives the missing sequence and is never
+            # rebuilt once the sequence arrives (a cache with thousands of
+            # sequences and almost no usable maps).
             return {}
 
         if ent == unp:                      # construct is the canonical sequence
@@ -723,7 +847,7 @@ def summarise_audit(audit_df: pd.DataFrame,
     if len(unmappable):
         print(f"\n⚠  {len(unmappable)} sites ({len(unmappable)/len(d):.1%}) could not be "
               f"converted to UniProt numbering — worst {n_worst} proteins:")
-        worst = (unmappable.groupby(["uniprot_id", "protein_name"])
+        worst = (unmappable.groupby(["uniprot_id", "protein_name"], dropna=False)
                  .agg(n_sites=("pdb_id", "size"),
                       median_mapped=("mapped", "median"),
                       provenance=("provenance",

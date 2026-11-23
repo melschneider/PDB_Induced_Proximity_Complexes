@@ -131,10 +131,39 @@ LIGAND_WEIGHT_FLOOR = 150
 #: Step 1: the Solr `compound_weight` window's upper bound (Da).
 LIGAND_WEIGHT_CEILING = 1700
 
-#: Step 2: BOTH protein partners of a candidate pair must exceed this (Da).
-#: This is the threshold the v1.1 correction identified as the dominant miss
-#: cause — see the module docstring and assumptions.md §10.
+#: Step 2 (v1.1): BOTH protein partners of a candidate pair had to exceed this
+#: (Da). This is the threshold the v1.1 correction identified as the dominant
+#: miss cause — 170 of the 178 structures the old diagnostic had blamed on
+#: mutual PPI. See the module docstring and assumptions.md §10.
 PROTEIN_WEIGHT_FLOOR = 2000
+
+# ---------------------------------------------------------------------------
+# v1.2: the weight rule is IMPORTED, not mirrored
+#
+# The note above says these constants must match pipeline cell 17, "because a
+# diagnostic that silently used a different threshold from the pipeline it
+# diagnoses would be worse than no diagnostic at all". v1.2 takes that
+# further: the pair test itself now comes from `partner_scope`, the same
+# module Step 2 calls, so the two cannot disagree even in principle.
+#
+# This is the direct lesson of the v1.1 failure. The old `classify_miss`
+# reimplemented a mutual-PPI test that *looked* like Step 2's but pooled
+# accessions across the entry instead of testing each pair, and it never
+# implemented the weight test at all. Both copies parsed; they just answered
+# different questions, and the result was three successive mislabelled miss
+# classes. A mirrored constant is an invitation to that; a shared function is
+# not.
+# ---------------------------------------------------------------------------
+try:                                             # noqa: E402
+    from . import partner_scope as _pscope       # imported as scripts.gold_standard
+except ImportError:                              # pragma: no cover
+    import partner_scope as _pscope              # imported by path (tests)
+
+#: v1.2: one partner must exceed this (Da) — the "real protein" side.
+PROTEIN_ANCHOR_FLOOR = _pscope.PROTEIN_ANCHOR_FLOOR      # 2000
+
+#: v1.2: the other partner must exceed this (Da) — the peptide-client side.
+PEPTIDE_PARTNER_FLOOR = _pscope.PEPTIDE_PARTNER_FLOOR    # 300
 
 
 @dataclass(frozen=True)
@@ -458,7 +487,8 @@ def classify_miss(
     in_step1: bool | None = None,
     in_structural_baseline: bool | None = None,
     diagnosis: Mapping | None = None,
-    require_mutual_ppi: bool = True,
+    require_mutual_ppi: bool = False,
+    require_symmetric_floor: bool = False,
 ) -> tuple[str, str]:
     """
     Classify one gold-standard structure, attributing it to the FIRST pipeline
@@ -495,8 +525,18 @@ def classify_miss(
         ``has_bridging_instance``     bool  — Step 4
     require_mutual_ppi
         Whether the build being diagnosed applied Step 2's mutual-PPI
-        requirement.  Pass ``False`` for a v1.2-scope build so the same code
-        path diagnoses both.
+        requirement.  Defaults to ``False`` (v1.2 scope); pass ``True`` to
+        diagnose a v1.1 build, so the same code path diagnoses both.
+    require_symmetric_floor
+        Whether the build applied the v1.1 symmetric 2000 Da protein floor to
+        BOTH partners.  Defaults to ``False`` (v1.2's asymmetric 2000/300).
+
+        **Both flags must match the build being diagnosed.** A diagnostic run
+        at the wrong scope does not merely mislabel the odd structure — it
+        reports a filter that is no longer in the pipeline as the dominant
+        miss cause, which is precisely the v1.1 failure this module was
+        rewritten to fix.  The caller gets them from `STEP2_SCOPE`, which the
+        pipeline records in SNAPSHOT.json, rather than assuming.
 
     Returns
     -------
@@ -555,9 +595,17 @@ def classify_miss(
         w_min = d.get("min_protein_weight")
         detail = (f"smallest protein partner {w_min:.0f} Da"
                   if isinstance(w_min, (int, float)) else
-                  "no pair with both partners above the floor")
-        return ("protein_below_weight_floor",
-                f"{detail}; floor is {PROTEIN_WEIGHT_FLOOR} Da on BOTH partners")
+                  "no pair clears the floor")
+        # The detail must name the floor THAT WAS ACTUALLY APPLIED. Reporting
+        # the symmetric 2000 Da figure while running the asymmetric test would
+        # reproduce the v1.1 defect in miniature: a correct verdict with a
+        # misleading reason, which is what sent this investigation down the
+        # mutual-PPI path for three rounds.
+        floor_text = (f"floor is {PROTEIN_WEIGHT_FLOOR} Da on BOTH partners"
+                      if require_symmetric_floor else
+                      f"floor is {PROTEIN_ANCHOR_FLOOR} Da on one partner and "
+                      f"{PEPTIDE_PARTNER_FLOOR} Da on the other")
+        return ("protein_below_weight_floor", f"{detail}; {floor_text}")
 
     if require_mutual_ppi and d.get("mutual_ppi_pairwise") is False:
         return ("failed_mutual_ppi",
@@ -786,25 +834,45 @@ def shared_ligand_entities(entity_docs: Sequence[Mapping]) -> dict[str, list[str
 def has_weight_qualifying_pair(
     entity_docs: Sequence[Mapping],
     floor: float = PROTEIN_WEIGHT_FLOOR,
+    *,
+    anchor_floor: float | None = PROTEIN_ANCHOR_FLOOR,
+    partner_floor: float | None = PEPTIDE_PARTNER_FLOOR,
+    symmetric: bool = False,
 ) -> tuple[bool | None, float | None]:
-    """Does any ligand-sharing protein pair have BOTH partners above `floor`?
+    """Does any ligand-sharing protein pair clear Step 2's weight floor?
 
     Returns ``(verdict, min_partner_weight)``.  The verdict is ``None`` when no
     weights could be read at all, so a missing field is reported rather than
     silently becoming a rejection.
 
-    This mirrors Step 2 exactly: the floor applies to BOTH members of a pair
-    that shares a ligand entity, which is why a 26 kDa presenter with a 0.5 kDa
-    peptide client fails it.
+    The pair arithmetic is `partner_scope.pair_weights_qualify` — the same call
+    Step 2 makes — so this cannot diverge from the pipeline.
+
+    ``symmetric=True`` (or passing ``floor`` positionally with
+    ``anchor_floor=None``) reproduces v1.1: the floor applied to BOTH partners,
+    which is why a 26 kDa presenter with a 433 Da peptide client failed it.
+    The default is v1.2's asymmetric floor, under which that pair passes.
     """
     by_entity = {str(d.get("entity_id")): entity_weight(d)
                  for d in entity_docs if is_protein_entity(d)}
     if not any(w is not None for w in by_entity.values()):
         return None, None
 
+    # The floor is evaluated PER PAIR, not against a running `best_min`.
+    #
+    # v1.1 tracked the largest minimum weight and compared it to the floor at
+    # the end. That is only equivalent to a per-pair test when the rule is
+    # symmetric. Under `max > 2000 and min > 300` it is not: a 26 kDa + 433 Da
+    # pair (min 433) and a 1.5 kDa + 1.4 kDa pair (min 1400) rank in the
+    # opposite order to how they qualify — the pair with the LOWER minimum is
+    # the one that passes. Keeping the shortcut would have made the diagnostic
+    # reject exactly the peptide-client complexes §2.1 exists to admit, while
+    # reporting a weight that looks like it should have passed.
+    symmetric_floor = floor if (symmetric or anchor_floor is None) else None
     sharing = shared_ligand_entities(entity_docs)
     best_min: float | None = None
     found_pair = False
+    any_qualifies = False
     for ents in sharing.values():
         distinct = sorted(set(ents))
         if len(distinct) < 2:
@@ -815,12 +883,18 @@ def has_weight_qualifying_pair(
                 if wa is None or wb is None:
                     continue
                 found_pair = True
+                if _pscope.pair_weights_qualify(
+                        wa, wb,
+                        anchor_floor=anchor_floor,
+                        partner_floor=partner_floor,
+                        symmetric_floor=symmetric_floor):
+                    any_qualifies = True
                 pair_min = min(wa, wb)
                 if best_min is None or pair_min > best_min:
-                    best_min = pair_min        # the most favourable pair
+                    best_min = pair_min        # for the detail string only
     if not found_pair:
         return None, None
-    return (best_min is not None and best_min > floor), best_min
+    return any_qualifies, best_min
 
 
 def mutual_ppi_pairwise(entity_docs: Sequence[Mapping]) -> bool | None:

@@ -229,12 +229,52 @@ def test_shared_ligand_entities(peptide_client_entry):
     assert sharing == {"3": ["1", "2"]}
 
 
-def test_weight_floor_rejects_the_peptide_client_shape(peptide_client_entry):
-    """The 14-3-3 case: a 26 kDa presenter and a 433 Da client fail a floor
-    applied to BOTH partners. This is the measured cause of 170 misses."""
-    verdict, w_min = has_weight_qualifying_pair(peptide_client_entry)
+def test_v11_symmetric_floor_rejects_the_peptide_client_shape(
+        peptide_client_entry):
+    """
+    The 14-3-3 case under V1.1 SCOPE: a 26 kDa presenter and a 433 Da client
+    fail a floor applied to BOTH partners. This is the measured cause of 170
+    of the 178 curated misses.
+
+    Kept as an explicit v1.1-scope test rather than deleted. The diagnostic
+    must still be able to explain the published v1.1 build, and this is the
+    behaviour that explains it — so the scope is now passed explicitly instead
+    of riding on a default that has since changed.
+    """
+    verdict, w_min = has_weight_qualifying_pair(peptide_client_entry,
+                                                symmetric=True)
     assert verdict is False
     assert w_min == pytest.approx(433.416)
+
+
+def test_v12_asymmetric_floor_admits_the_peptide_client_shape(
+        peptide_client_entry):
+    """
+    The same entry under the V1.2 DEFAULT. This is the scope change: 26 kDa on
+    one side clears the 2000 Da anchor floor, 433 Da on the other clears the
+    300 Da partner floor, so the pair qualifies.
+    """
+    verdict, w_min = has_weight_qualifying_pair(peptide_client_entry)
+    assert verdict is True
+    assert w_min == pytest.approx(433.416)
+
+
+def test_the_asymmetric_floor_is_not_a_running_minimum(peptide_client_entry):
+    """
+    Why the per-pair test replaced the `best_min > floor` shortcut.
+
+    A 26 kDa + 433 Da pair (min 433) QUALIFIES under the asymmetric rule, and a
+    1.5 kDa + 1.4 kDa pair (min 1400) does NOT — the pair with the lower
+    minimum is the one that passes, so the two rank in the opposite order to
+    how they qualify. Any implementation that reduces the pairs to a single
+    extremal weight before testing gets this backwards.
+    """
+    ok_low_min, w_low = has_weight_qualifying_pair(peptide_client_entry)
+    two_small = [_prot("1", 1500.0, ["3"]), _prot("2", 1400.0, ["3"])]
+    bad_high_min, w_high = has_weight_qualifying_pair(two_small)
+
+    assert ok_low_min is True and bad_high_min is False
+    assert w_low < w_high        # the qualifying pair has the SMALLER minimum
 
 
 def test_weight_floor_accepts_two_real_proteins():

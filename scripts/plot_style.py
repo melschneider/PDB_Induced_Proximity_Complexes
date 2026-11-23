@@ -156,7 +156,19 @@ MECHANISM_ALPHA = {
 # The rcParams block
 # ---------------------------------------------------------------------------
 def apply_style() -> None:
-    """Apply the ProxiPDB publication rcParams. Safe to call repeatedly."""
+    """Apply the ProxiPDB publication rcParams. Safe to call repeatedly.
+
+    seaborn is themed FIRST and our rcParams are applied on top. (Until v1.2.0 the
+    order was reversed and sns.set_theme(..., rc=mpl.rcParams) was handed the live
+    rcParams object, which seaborn rewrites before applying "rc": the paper context
+    then won - fonts 9.6/8.8 pt instead of 8/7 pt, top/right spines back on, and
+    seaborn's "deep" palette replacing the Okabe-Ito cycle.)
+    """
+    try:
+        import seaborn as sns
+        sns.set_theme(context="paper", style="ticks")
+    except ImportError:
+        pass
     mpl.rcParams.update({
         # --- fonts ---
         "font.family": "sans-serif",
@@ -220,12 +232,6 @@ def apply_style() -> None:
         "axes.facecolor": "white",
     })
 
-    # seaborn, if present, should inherit these rcParams rather than override.
-    try:
-        import seaborn as sns
-        sns.set_theme(context="paper", style="ticks", rc=mpl.rcParams)
-    except ImportError:
-        pass
 
 
 def panel_label(ax, letter: str, dx: float = 0.0, dy: float = 0.7) -> None:
