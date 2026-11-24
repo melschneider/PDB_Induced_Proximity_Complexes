@@ -300,7 +300,7 @@ A `boundMoleculeId` looks like `bm1`, `bm2`, `bm3` — short sequential identifi
 | `by_entity_ligand_atoms` *(inside each `bm_interaction_profile` profile)* | dict | `{entity_id_str: [ligand_atom_name, ...]}` — the CCD atom names of the bound molecule that this protein's residues touch, read from `begin["atom_names"]`. Water contacts and the ligand's contacts with itself are skipped. The input of `moa_call` (Step 5.5). |
 | `moa_call` | str | `glue_like`, `bivalent_like` or `ambiguous` — made for **every** entry, whatever the weight (Step 5.5b, §11h, §33e). Entry level: decided on the pool of bound molecules that are not size-excluded (all of them if every one is). |
 | `size_excluded_bivalency` | bool | `True` only if every bridging compound of the entry weighs less than `MOA_SIZE_EXCLUSION_DA` (default 600 Da; unknown weight counts as not small). A label beside the call, **not an input to it, and not a value of `moa_call`** (earlier v1.2 builds had it as a call value). A size-excluded entry is expected to be `glue_like`; the others are exceptions (`dataset_analysis.ipynb` §2b). |
-| `moa_basis` | str | Why: `atom_geometry` (rule G1/G2/G3/B1 fired), `secondary_evidence` (five-criterion vote), `inconclusive` (contacts known, question unsettled) or `no_ligand_atoms` (missing data — **not** the same as `inconclusive`). There is no `size_prior` basis any more. |
+| `moa_basis` | str | Why: `atom_geometry` (rule G1/G2/G3/B1/B2/B3 fired), `secondary_evidence` (five-criterion vote), `inconclusive` (contacts known, question unsettled) or `no_ligand_atoms` (missing data — **not** the same as `inconclusive`). There is no `size_prior` basis any more. |
 | `moa_bm_id` | str | The bound molecule on which the entry-level call rests. |
 | `moa_evidence` | list[str] | The rule that fired and its numbers. |
 | `moa_per_bm` | list[dict] | One record per bridging bound molecule: descriptors, rule or votes, verdict. |
@@ -413,6 +413,11 @@ Four endpoints queried in parallel (4×N tasks for N unique CCD codes):
   retries the errors once at low concurrency, and keeps a persistent cache at
   `outputs/compound_annotation_cache.pkl` so a transient failure cannot lose an annotation an
   earlier build already retrieved. It writes `outputs/compound_endpoint_coverage.json` per build.
+  With `reuse_cached=True` (`COMPOUND_REUSE_CACHE`, on by default in Step 5.6) an `ok` or
+  `not_found` already cached for the same `BUILD_ID` is **not requested again** — PDBe's compound
+  data does not change within a release — so a re-run asks only for what never succeeded. The
+  requests that fail every time (a handful of oversized `interactions` payloads, 9 in the
+  2026-11-13 run) are therefore the only ones made, and stay visible in the coverage table.
 
   **Quote `frac_covered_of_answered`, not `frac_covered`**, when comparing builds: the first
   excludes requests that failed and therefore reflects PDBe's content; the second moves with
@@ -470,6 +475,13 @@ Four endpoints queried in parallel (4×N tasks for N unique CCD codes):
   2023, and on the v1.1 build **more than 80% of bridging CCDs have no record**. This is the single
   reason the designed-chemistry scope rule needs three terms rather than one (§19b): a
   class-based filter cannot see the compounds it would most need to exclude.
+- **Answers are cached** in `outputs/classyfire_cache.pkl`, keyed by InChIKey and **not** by PDB
+  release: ClassyFire has not changed since 2023, so a new PDB release asks only for InChIKeys it
+  has not seen. `ok` and `not_found` (404) answers are stored; a failed request (timeout, 429,
+  5xx) is **never** stored and is retried on the next run. An empty cache is seeded from the
+  previous `compound_ligand_class.pkl` (an unclassified row is taken as a 404, although the old
+  table could not tell a 404 from a failed request — `CF_RETRY_NOT_FOUND = True` re-asks them
+  once). `CF_REFRESH_ALL = True` ignores the cache. `FORCE_REFETCH` does not touch it.
 - Alternatives were assessed and not adopted; see §28.
 
 ---
@@ -528,7 +540,7 @@ The global `session` (Step 4) uses `HTTPAdapter` with `Retry(total=7, backoff_fa
 | PISA significance: max p-value | 0.5 | `max_p_value` param of `classify_mechanism` | Step 5.7 |
 | PISA threshold sensitivity grid | 6 (area, p) pairs from (200, 0.5) to (1000, 0.05) | `DEFAULT_SENSITIVITY_GRID` | `binding_site_analysis` §5.6 (§30) |
 | Scope rule: prenyl substructure | ≥ 2 isoprene units | `SUBSTRUCTURE_RULES["prenyl"]` | Step 5.6d (§19b) |
-| Scope rule: polyene substructure | ≥ 4 conjugated C=C | `SUBSTRUCTURE_RULES["polyene"]` | Step 5.6d |
+| Scope rule: polyene substructure | ≥ 4 conjugated acyclic C=C | `SUBSTRUCTURE_RULES["polyene"]` | Step 5.6d |
 | Scope rule: tetrapyrrole substructure | ≥ 3 five-membered rings with exactly one N, ≥ 4 ring N, ≥ 20 heavy atoms | `SUBSTRUCTURE_RULES["tetrapyrrole"]` | Step 5.6d |
 | Ubiquitination exclusion buffer | 3 residues | `EXCLUSION_BUFFER` | `ubiquitination_analysis.ipynb` §7; calibrated in §14 |
 | Effect-size magnitude bounds | 0.10 / 0.30 / 0.50 | `cluster_stats.MAGNITUDE_BOUNDS` | all statistical reporting (§25b) |
@@ -621,12 +633,14 @@ cannot be used).
 | Size label (not a step of the call) | compound < `MOA_SIZE_EXCLUSION_DA` (default 600 Da) | sets the boolean `size_excluded_bivalency`; the rules below are applied to every compound |
 | G1 | one side has < 3 own atoms | `glue_like` |
 | G2 | ≥ 50 % of the smaller patch is shared | `glue_like` |
-| G3 | the own patches are ≤ 2 bonds apart | `glue_like` |
+| G3 | the own patches are ≤ 2 bonds apart **and** a side has fewer than `MIN_CORE_ATOMS` (6) core atoms (own atoms ≥ 4 bonds from the other patch) | `glue_like` |
 | B1 | each side ≥ 3 own atoms, ≤ 20 % shared, own patches ≥ 4 bonds apart, and every shared atom lies on a shortest path between them | `bivalent_like` |
+| B2 | as B1, but up to `MAX_STRAY_SHARED` (3) shared atoms, ≤ `STRAY_SHARED_MAX_FRAC` (35 %) of the smaller patch, wherever they lie on the molecule | `bivalent_like` |
+| B3 | own patches ≤ 3 bonds apart, but both sides have ≥ `MIN_CORE_ATOMS` (6) core atoms; ≤ `MAX_STRAY_SHARED` (3) shared atoms, ≤ 35 % of the smaller patch | `bivalent_like` |
 | Secondary | five weaker criteria vote (`both_ends_substantially_engaged`, `one_sided_engagement`, `unengaged_linker`, `both_ends_enclosed`, `asymmetric_hbonding`); ≥ 3 answerable and a lead of 2 | the leading call |
 | Otherwise | | `ambiguous` |
 
-B1 cannot hold together with G1–G3, so the order of the geometry rules does not change a call.
+B1, B2 and B3 cannot hold together with G1–G3 or with each other (G3 vs B3: the core test; B3 vs B1/B2: shortest path ≤ 3 vs ≥ 4), so the order of the geometry rules does not change a call.
 Every call carries `moa_basis` ∈ {`atom_geometry`, `secondary_evidence`,
 `inconclusive`, `no_ligand_atoms`} and `moa_evidence`, so the reason is data. A missing ligand-atom
 set or bond graph makes a rule *abstain*; it is never scored as "no overlap" or "overlap". An
@@ -644,7 +658,7 @@ Three things to know before using `moa_call`:
 - **It is a declared rule, not a fitted model.** There are 29 independent PROTAC systems in the
   whole UPS subset; thresholds fitted on 29 points would be overfitting dressed as validation.
   The thresholds are constants in `scripts/moa_classifier.py`, `describe_rules()` prints them, and
-  `external_validation.ipynb` §8 scores them against curated labels per `moa_basis`.
+  `external_validation.ipynb` §7 scores them against curated labels per `moa_basis`.
 - **`ambiguous` is a result.** A large glue and a compact bivalent degrader genuinely overlap, and
   a structure with one warhead unresolved cannot be called from coordinates. The size of the
   ambiguous class measures how much of the database the mechanism question can be settled for —
@@ -837,12 +851,15 @@ All paths relative to repo root. Files in `outputs/`:
 | `df_protac_ubipathway.csv` / `.pkl` | PROTACs (bivalent + UPS filter) | Step 6.1 |
 | `df_mhook.csv` / `.pkl` | Molecular hooks subset (broad; covalent-bond defined, §11i) | Step 6.1 |
 | `df_mhook_ubipathway.csv` / `.pkl` | Hooks + UPS filter | Step 6.1 |
+| `df_peptide.csv` / `.pkl` | Entries with a peptide bridging compound (`peptide_ligand` True), cut from the same frame as the glue/bivalent sets (frequency ≤ 60, ≥ `MIN_RESIDUE_CONTACTS`, no weight band); the union of the core, rescued and covalent streams; **these entries are removed from `df_small_glues`, `df_large_glues`, `df_bivalent`, `df_mhook` and their `_ubipathway` variants** (§19b) | Step 6.1 |
+| `df_peptide_ubipathway.csv` / `.pkl` | Peptide entries + UPS filter | Step 6.1 |
 | `compound_fragments.csv` / `.pkl` | Fragment → SMILES/InChI/InChIKey | Step 5.6 |
 | `compound_scaffolds.csv` / `.pkl` | CCD → Murcko scaffold | Step 5.6 |
 | `compound_summary.csv` / `.pkl` | CCD → ~25 physchem + cross-links | Step 5.6 |
 | `compound_interactions.csv` / `.pkl` | Long-format interaction fingerprints | Step 5.6 |
 | `compound_similar_compounds.csv` / `.pkl` | Stereoisomers / scaffold / similarity | Step 5.6 |
 | `compound_ligand_class.csv` / `.pkl` | CCD → chemical class (ClassyFire + PDBe cofactors + `compound_type`) | Step 5.6b |
+| `classyfire_cache.pkl` | `{InChIKey: {status, payload, fetched}}` — ClassyFire answers (`ok` / `not_found`), not tied to a PDB release; failures are never stored (§7k) | Step 5.6b |
 | `ubi_uniprot_dict.json` | Accession → protein name for UPS | Step 5.4 |
 | `ubi_uniprot_accessions.pkl` | Set of UPS accessions | Step 5.4 |
 | `uniprot_entry_names.pkl` | `{accession: entry_name}` for every accession seen so far; only names UniProt returned are stored. Not tied to a PDB release (§33d) | Step 5.3, via `scripts/uniprot_names.py` |
@@ -852,20 +869,20 @@ All paths relative to repo root. Files in `outputs/`:
 | `SNAPSHOT.json` | Build provenance: `proxipdb_version`, `pipeline_git_commit`, `pdb_release_date` (the `PDB_RELEASE_DATE` setting), `build_datetime_utc`, `n_validated_min1res`, `min_residue_contacts`, `n_validated_minres`, `newest_deposition_year`, `weight_bands_da` (the glue / potential-PROTAC / hook bands in force) and `moa_size_exclusion_da`. **The authoritative entry counts for a build** — §21. | Pipeline, final cell |
 | `uniprot_numbering_cache.pkl` | UniProt canonical sequences + construct→UniProt position maps (§11m) | Written by **pipeline Step 5.6c**; read read-only by `ubiquitination_analysis.ipynb` §2b and `binding_site_analysis.ipynb` §12, in any order (§24) |
 | `uniprot_numbering_audit.csv` | Per-site numbering validation panel over the whole dataset — provenance for the manuscript's numbering claim | Written by **pipeline Step 5.6c**; the notebooks recompute their own subset panels from the cache |
-| `compound_designed_chemistry.csv` / `.pkl` | Per bridging CCD: `ligand_class`, `frequency_in_pdb`, `excluded_by_class`, `excluded_by_frequency`, **`excluded_by_substructure`**, `substructure_families`, `is_designed_chemistry` (§19b) | Written by **pipeline Step 5.6d**; read by `small_molecule_compound_analysis.ipynb` §2–§8 and `dataset_analysis.ipynb` §2/§11 |
+| `compound_designed_chemistry.csv` / `.pkl` | Per bridging CCD: `ligand_class`, `frequency_in_pdb`, `excluded_by_class`, `excluded_by_frequency`, **`excluded_by_substructure`**, `substructure_terms`, `is_designed_chemistry`, `n_peptide_bonds`, `is_peptide` (a label beside the verdict, §19b) | Written by **pipeline Step 5.6d**; read by `small_molecule_compound_analysis.ipynb` §2–§8 and `dataset_analysis.ipynb` §2/§11 |
 | `compound_designed_chemistry_rule.json` | The scope rule as a string, plus thresholds, `class_term_applied` and **`substructure_term_applied`** — so every caption quotes the rule that was actually applied | Both scope-consuming notebooks |
 | `binding_site_clustered_statistics.csv` | Every clustered comparison in `binding_site_analysis` (§3, §5.3, §6.3), with n, medians, effect size, magnitude, raw and BH-adjusted p, and the per-entry figures alongside — the source for the manuscript's statistics table | `binding_site_analysis.ipynb` (§25b) |
 | `pisa_threshold_sensitivity.csv` | The mechanism call re-classified across a grid of (min_area, max_p_value), for the whole database and per modality — the supplementary table for §30 | `binding_site_analysis.ipynb` §5.6 |
 | `compound_annotation_cache_<release>.pkl` | Persistent (ccd, endpoint) → payload cache with a status and build stamp, so a transient fetch failure cannot lose an annotation an earlier build retrieved (§7d, §27b) | Step 5.6, via `compound_cache` |
 | `ccd_bond_graph_cache_<release>.pkl` | Per-compound bond graph (atom names and bonds from the PDBe chemical-component endpoints), fetched once and cached; a SMILES string carries no atom names and cannot replace it (§11h) | Step 5.5b, via `moa_classifier.fetch_ccd_graphs` |
 | `compound_endpoint_coverage.json` | Per-build coverage with absences and failures counted separately — the provenance for any per-compound figure | Step 5.6 |
-| `precision_audit_worklist.csv` + `_INSTRUCTIONS.md` | The stratified sample to hand-adjudicate, with the evidence and links needed to judge each entry (§29) | `external_validation.ipynb` §8 |
-| `precision_audit_results.csv` | Per-stratum precision with Wilson intervals (§29) | `external_validation.ipynb` §8 |
+| `precision_audit_worklist.csv` + `_INSTRUCTIONS.md` | The stratified sample to hand-adjudicate, with the evidence and links needed to judge each entry (§29) | `external_validation.ipynb` §9 |
+| `precision_audit_results.csv` | Per-stratum precision with Wilson intervals (§29) | `external_validation.ipynb` §9 |
 | `external_validation_recall.csv` | Per-source recall against the external gold standards (§26) | `external_validation.ipynb` |
 | `external_validation_miss_analysis.csv` | Per-miss diagnosis: protein-entity count, interacting-ligand flag, mutual-PPI status, assembly composition (§26) | `external_validation.ipynb` |
 | `exclusion_zone_validation_3d.csv` | 3D Cα distances for near-interface and accessible ubi sites, on a sample of structures (§11m consumers) | `ubiquitination_analysis.ipynb` §14 |
 | `mmcif_cache/` | Cached mmCIF coordinate files downloaded by the §14 validation | `ubiquitination_analysis.ipynb` §14 |
-| `keyword_search_pdbe_hits.pkl` | Cached PDBe keyword-search hit sets. **Delete before a final run** — see §22. | `keyword_search_comparison.ipynb` §3 |
+| `keyword_search_pdbe_<release>.pkl` | Release-keyed, page-checkpointed retrieval cache of the keyword notebook (§34i). Keep. `keyword_search_pdbe_hits.pkl` (+ `.meta.json` with the release and `BASE_FQ`) is the plain-dict export that `external_validation.ipynb` reads; it is rewritten on every run. | `keyword_search_comparison.ipynb` §3 |
 | `keyword_search_pdbe_summary.csv` | Per-keyword recall / agreement / F1 against the targeted-degradation reference set | `keyword_search_comparison.ipynb` §9 |
 | `keyword_search_pdbe_false_negatives.csv` | Validated entries no keyword retrieved, split by whether a different keyword could reach them | `keyword_search_comparison.ipynb` §7 |
 | `keyword_degrad_exclusive_hits.csv` | The `"degrad"`-exclusive keyword-only records, for manual adjudication | `keyword_search_comparison.ipynb` §6 |
@@ -957,7 +974,7 @@ df = cs.attach_cluster_keys(df)   # adds system_pair, system_full
 `frequency_in_pdb` below the threshold, so neither of the original two terms excludes it, and it
 ranked as the most versatile "designed" bridging compound until the substructure term was added.
 Use it to validate the prenyl SMARTS: `designed_chemistry.apply_scope_rule()` must report
-`excluded_by_substructure = True`, `substructure_families = ["prenyl"]`,
+`excluded_by_substructure = True`, `substructure_terms = ["prenyl"]`,
 `is_designed_chemistry = False`. `tests/test_designed_chemistry.py` asserts this on a 25-compound
 panel that also covers a carotenoid, heme, and in-scope controls.
 
@@ -1353,7 +1370,7 @@ of three terms excludes it:
 |---|---|---|
 | chemical class | `ligand_class ∈ (cofactor, lipid, saccharide)` | 108 |
 | frequency | `frequency_in_pdb > 60` | 215 |
-| **substructure** | RDKit SMARTS match for prenyl, polyene or tetrapyrrole chemistry | 135, of which **98 are caught by this term and no other** |
+| **substructure** | RDKit match for prenyl, polyene, tetrapyrrole, and (added 2026-11-17, below) glycan, polyether or peptide chemistry | 135, of which **98 are caught by this term and no other** |
 
 2,425 bridging CCDs → **1,952 in scope (80.5%)**, 473 excluded. Families firing: polyene 52,
 prenyl 49, tetrapyrrole 46. Every one of the 106 compounds caught only by the substructure term is
@@ -1365,8 +1382,40 @@ The SMARTS definitions live in `scripts/designed_chemistry.py` as `SUBSTRUCTURE_
 | Family | Test | Minimum |
 |---|---|---|
 | prenyl | `[CX4H3][CX3]([CX4H3])=[CX3H1][CX4H2]` (terminal isoprene) or `[CX4H3][CX3](=[CX3H1][CX4H2])[CX4H2]` (internal) | 2 units |
-| polyene | `[CX3;!a]=[CX3;!a]-[CX3;!a]=[CX3;!a]-[CX3;!a]=[CX3;!a]-[CX3;!a]=[CX3;!a]` | 1 match |
+| polyene | `[CX3;!a]=;!@[CX3;!a]-;!@[CX3;!a]=;!@[CX3;!a]-;!@[CX3;!a]=;!@[CX3;!a]-;!@[CX3;!a]=;!@[CX3;!a]` (acyclic bonds only) | 1 match |
 | tetrapyrrole | structural, not a single SMARTS: ≥ 3 five-membered rings each with exactly one N, ≥ 4 ring nitrogens, ≥ 20 heavy atoms | — |
+
+| glycan | structural: sugar rings joined through a bridging oxygen; score = size of the largest joined group | 3 rings |
+
+**Glycan family (added 2026-11-17).** Term 1 excludes `saccharide` only where ClassyFire has a record. JSG, a
+lipopolysaccharide fragment (200 heavy atoms, five entries, `unclassified`, `frequency_in_pdb` 16), passed all three
+terms and sat in the in-scope B3 and two-site tables. A survey of the in-scope compounds with at least 100 heavy atoms
+found 11 compounds (21 entry-compound pairs); the 58 compounds whose class mentions carbohydrate were all already out of
+scope. A *sugar ring* is a saturated five- or six-membered ring with one ring oxygen, otherwise sp3 carbon, and at least
+three exocyclic O or N substituents on its carbons; two rings are *joined* by a two-connected oxygen bonded to a carbon of
+each. Three or more joined rings exclude the compound. One sugar on an aglycone, a disaccharide and the ribose of a
+nucleotide stay in scope (a deliberate threshold, like the prenyl one); natural-product trisaccharide glycosides do not.
+Structural, not a SMARTS, for the same reason as tetrapyrrole. The orthoester oxygen of an orthosomycin (evernimicin) lies in a
+second ring and also joins the sugar rings it bridges; the ring oxygen of a sugar joins nothing.
+
+**Polyether family, and peptides as a label (same day).** The maintainer identified the 11 large in-scope compounds: JSG, WJR, WJW and L0W are
+lipopolysaccharide fragments (glycan), LRM (an mRNA cap analogue, not a peptide as first thought) and IZL (a glycolipid with 1->6 linked sugars, likewise not a peptide), YF8, A1BAF and A1B0Y valid PROTACs, 6O1 evernimicin (an oligosaccharide
+antibiotic) and DR6 a Triton X-305 fragment (a detergent). So the heavy-atom count cannot be the filter (PROTACs of 102-112 heavy
+atoms are in scope; a ceiling would remove them). *Polyether* is a fifth exclusion family: the largest group of non-ring oxygens joined
+through -CH2-CH2- links; 12 or more excludes (a PEG linker with 11 units passes, a 30-unit detergent does not); the threshold is
+declared, not fitted. *Acyl lipid* is a sixth: two or more connected groups of at least ten acyclic sp3 carbons bonded only to carbons (lipid A analogues such as L0W, phospholipids, glycolipids); a PROTAC alkyl linker or a lysophospholipid has one chain. *Metal cluster* is a seventh (added 2026-11-17): two or more metal atoms joined directly or through one shared atom (mu-S, mu-O); a mononuclear compound never fires. The `acyl_lipid` family was kept after the maintainer reviewed its effect on the synthetic alpha-GalCer analogues (designed CD1d ligands, e.g. JTM, JUD, 07P), which it excludes. **Defect found and fixed on the 2026-11-17 run:** the *tetrapyrrole* test (three or more five-membered one-nitrogen rings, four ring nitrogens, 20 heavy atoms) did not ask whether the rings were linked, so a VHL-based degrader (YFH: thiazole, pyrrolidine and a bicyclic pyrrolidine on separate arms, plus piperazines) was excluded as a porphyrin; the rings must now be linked (shared atom, direct bond, or one meso carbon between them (it may carry a substituent: cobalamin has a methyl on two of its meso carbons); bridging atoms with a carbonyl or a heteroatom do not count, so a proline oligomer is not a tetrapyrrole). This rule is unchanged since v1.1, so **every earlier build, including the v1.1 scope counts and the figure of compounds caught only by the substructure term, may have excluded degraders it should have kept**; the size of the effect is not known until Step 5.6d is re-run and `check_56d_cell3.py` lists the released compounds. The glycan test also counts 1->6 links (ring-O-CH2-ring), which the first version missed (IZL). **Peptides are not excluded from the database or from the compound analysis** (the scope verdict keeps them in), but Step 6.1 takes their entries out of the modality subsets (below). A peptide can be a genuine induced-proximity compound (a cyclic peptide glue), so
+the verdict frame carries a label beside the verdict: `n_peptide_bonds` (N-C(alpha)-C(=O)-N amide bonds, one per carbonyl) and
+`is_peptide` (5 or more: a linear hexapeptide or a cyclic pentapeptide; a VHL ligand has 2, a linear pentapeptide 4; **or a macrocycle with `PEPTIDE_MIN_RING_AMIDES` = 5 amide bonds, any C(=O)-N, in one ring of 12 or more atoms: `n_ring_amides`**, added 2026-11-18 so that a cyclic peptide whose residue was replaced by a spacer is not split from its scaffold-mates; natural cyclopeptides have 4, macrolactams 3, macrocyclic degraders and glues 2 or fewer). The label never changes
+`is_designed_chemistry`; it is empty (None), not False, when RDKit or the SMILES is missing, and the rule JSON records
+`peptide_label_applied`, `peptide_min_bonds`, `n_peptide`, `n_peptide_in_scope`. `entry_peptide_flag(df, verdict)` gives the per-entry
+label (any bridging compound a peptide) and raises on a verdict table written before the label existed.
+**Macrocycle label (added 2026-11-17).** The verdict frame also carries `max_ring_size` (largest ring of the smallest set of smallest rings; 0 without a ring) and `is_macrocycle` (`max_ring_size >= MACROCYCLE_MIN_RING`, 12). A label, not a term: `is_designed_chemistry` is unchanged and no entry is removed from a subset (unlike the peptide label, which routes entries to `df_peptide`). Its purpose is the designed macrocyclic peptidomimetics (the cyclophilin-RAS tri-complex glues, macrocyclic degraders), which have three or four alpha-amino-acid amide bonds in a ring beside non-peptide units and so lie below `PEPTIDE_MIN_BONDS`; lowering that cut-off to four would also label a VHL-based degrader. A series is selected by combining `macrocycle_ligand` with `n_peptide_bonds`. Per-entry columns (`annotate_macrocycle_ligands`, `row_macrocycle_columns`): `macrocycle_ligand`, `max_ring_size` (Int64) and `macrocycle_ligand_ccds`, written by Step 5.6d into `df_final_all` and recomputed in `_prune_row` by Step 6.1; `n_peptide_bonds` and `max_ring_size` are maxima over the entry's compounds and can come from different compounds. A verdict table without the label raises `KeyError` (re-run Step 5.6d). The ring-size criterion uses the SSSR, so a macrocycle with a transannular bond can be split into smaller rings and missed. The rule JSON records `macrocycle_label_applied`, `macrocycle_min_ring`, `n_macrocycle`, `n_macrocycle_in_scope`.
+**Per-entry columns** (`annotate_peptide_ligands`, `row_peptide_columns`): `peptide_ligand` (bool: at least one bridging compound is a peptide), `n_peptide_bonds` (Int64: the largest count over the entry's bridging compounds; `<NA>` when no compound has a label) and `peptide_ligand_ccds` (list of the peptide CCDs). Step 5.6d writes them into `df_final_all.pkl/.csv`; Step 6.1 re-annotates `df_final` and recomputes them inside `_prune_row`, so after the residue-contact pruning the label describes only the compounds that still bridge (an entry whose peptide CCD was pruned away stops being a peptide entry). An old verdict table without the label columns raises, it is never read as "no peptides". `peptide_ligand` is not `has_peptide_partner`: the former says the *bridging compound* is a peptide, the latter that a *protein partner* is peptide-sized (§2). `modality_sets.load_peptide_frame(out_dir, ups=False)` reads the subset. **Routing (Step 6.1, `route_peptide_entries`):** every entry with `peptide_ligand` True is removed from `df_small_glues`, `df_large_glues`, `df_bivalent`, `df_mhook` and their `_ubipathway` variants, and written to `df_peptide` (the core stream plus the rescued and covalent peptide entries, one row per `pdb_id`) and `df_peptide_ubipathway`. The label is per entry, so an entry that holds a peptide *and* a non-peptide labelled bridging compound leaves the modality subsets with its peptide; Step 6.1 prints how many such mixed entries there are. Without the label (no verdict table) nothing is routed and Step 6.1 says so. Required order after this change: re-run Step 5.6d, then Step 6.1. Consumers:
+`small_molecule_compound_analysis` splits `ccds_scope` (small molecules) from `ccds_peptide` and analyses the peptides in a last
+section (`outputs/compound_peptides.csv`: entries, mechanism calls, physicochemical columns); `dataset_analysis` has `is_peptide(ccd)`.
+The label is also a persistent per-entry column (see above). Step 6.1 routes the peptide MOLECULE, not the entry (§33f): the other molecules of a peptide-holding entry stay in their subsets. Not yet measured: Step 5.6d must be re-run, and its report lists the compounds only
+the substructure term catches (the names to check are JSG, WJR, WJW, L0W, 6O1 and DR6; LRM is a cap analogue and stays in scope, IZL must be excluded by the glycan term once 1->6 links count;
+YF8, A1BAF and A1B0Y stay in as non-peptides). Step 5.6d on the 2026-11-11 build with a cut-off of 6 found one compound (7Q3, one entry); four more have five bonds (UZZ, A1LU4, A1LU7, 7QG: cyclic peptides, cilengitide-like and lysine-bridged macrocycles). Every compound with five or more bonds was a peptide on inspection, while at four the group is mixed (macrocyclic peptidomimetics, peptidic protease inhibitors and a VHL-based degrader), so `PEPTIDE_MIN_BONDS` was set to 5. The 4-bond macrocycles (about 15, the 7Q3 series) are not labelled; a macrocycle criterion would be needed for them. Everything downstream of the verdict changes.
 
 Tetrapyrrole is deliberately structural rather than a porphyrin SMARTS, because the macrocycle
 appears in too many oxidation and metalation states (heme, chlorophyll, cobalamin, bilin,
@@ -1632,9 +1681,9 @@ one.
    first, or alone. The ubiquitination notebook additionally downloads mmCIF files for §14.
    `binding_site_analysis` writes `binding_site_clustered_statistics.csv`, which is the source for
    the manuscript's statistics table — check it was written.
-4. **`keyword_search_comparison.ipynb`** — **delete `outputs/keyword_search_pdbe_hits.pkl` first**
-   (or set `FORCE_REFRESH = True`), otherwise every figure below Section 3 is computed against a
-   stale hit set while Section 3 prints a fresh one.
+4. **`keyword_search_comparison.ipynb`** — set `PDB_RELEASE_DATE` to the pipeline's release. The hit
+   sets are cached per release (`keyword_search_pdbe_<release>.pkl`), so every figure below Section 3
+   comes from the hit set Section 3 prints; `FORCE_REFETCH = True` retrieves again.
 5. **`external_validation.ipynb`** — confirm the `GOLD_FILES` cell resolves all three files (it
    prints the resolved name per key and flags `** NOT FOUND **`), and **read the §5 sanity line
    before quoting any miss breakdown** (§26). It has fired on every run to date; a plausible
@@ -2329,7 +2378,7 @@ substructure terms. That is the intended failure mode and it needs no code chang
 
 ## 29. Precision — the Hand-Adjudicated Sample
 
-`scripts/precision_audit.py` and `external_validation.ipynb` §8.
+`scripts/precision_audit.py` and `external_validation.ipynb` §9.
 
 **Why it has to be by hand.** Every other benchmark in this project measures recall, and both can:
 there are external lists of structures that *should* be found. There is no external list of
@@ -2584,6 +2633,8 @@ the peptide side is **not comparable to a protein side** and must never be poole
 |---|---|---|
 | per site (one protein entity) | `partner_class` ∈ {`protein`, `peptide`, `below_floor`, `unknown`}, `entity_weight` | `extract_site_descriptors`, both analysis notebooks |
 | per entry | `has_peptide_partner`, `peptide_partner_entities` | `partner_scope.annotate_peptide_partners`, Step 6.1 |
+| per entry | `macrocycle_ligand`, `max_ring_size`, `macrocycle_ligand_ccds` | `designed_chemistry.annotate_macrocycle_ligands`, Step 5.6d (`df_final_all`) and Step 6.1 (recomputed per surviving contact) |
+| per entry | `peptide_ligand`, `n_peptide_bonds`, `peptide_ligand_ccds` | `designed_chemistry.annotate_peptide_ligands`, Step 5.6d (`df_final_all`) and Step 6.1 (recomputed per surviving contact) |
 | per pair | `partner_class_a/b`, `partner_is_peptide`, `accession_status_a/b` | `pair_provenance`, Step 2 |
 
 **Use the right key for the frame's granularity.** `partner_class` is per-entity, so it cannot
@@ -2640,14 +2691,21 @@ equivalent to a per-pair test only when the rule is symmetric. Under `max > 2000
 26 kDa + 433 Da pair (min 433) *qualifies* while a 1.5 kDa + 1.4 kDa pair (min 1400) does not — the
 two rank in the opposite order to how they qualify. Test each pair.
 
-**32. `accessions[0]` is both wrong and non-deterministic.** Sorted accession sets put
-`PRO_0000058606` before `P61981`, so a positional pick could key a processed-peptide entity by a
-UniProt chain-feature ID that no endpoint resolves — Step 5.3's name mapping and Step 5.6c's FASTA
-fetch both 404 on it. It is also order-dependent: the same entity keyed from a set, a Solr list and
-a sorted tuple gets three different accessions, splitting one (E3, target) system into several in
-`cluster_stats` and reintroducing pseudo-replication. Use
-`partner_scope.pick_primary_accession`, which sorts, prefers a real canonical accession, and
-returns `None` rather than a plausible-looking feature ID.
+**32. `accessions[0]` can key an entity by a feature ID — and sorting the list is not the fix.**
+A list that begins with `PRO_0000058606` makes a positional pick key a processed-peptide entity by
+a UniProt chain-feature ID that no endpoint resolves — Step 5.3's name mapping and Step 5.6c's
+FASTA fetch both 404 on it. Use `partner_scope.pick_primary_accession`, which skips feature IDs
+and returns `None` rather than a plausible-looking one.
+
+**It must NOT sort.** UniProt, and the PDB search index that carries its mapping, list an
+entity's **primary accession first**, so the order of the list is the information. The accession
+lists reach Step 3 exactly as Solr returned them (Step 1 `ensure_list` and Step 2 copy them
+unchanged), and the pick is the **first real accession in that order**. An earlier v1.2 revision
+sorted "for determinism", which keyed a multi-accession entity (a fusion construct, say) by
+whichever accession sorted lowest rather than by its primary one. Solr lists are in a fixed order,
+so the pick is deterministic without sorting; only a `set`, which has no order, is sorted. The
+isoform handling follows from the same rule: an isoform listed first is returned as written
+(`P40337-3`), and the numbering bridge strips the suffix itself.
 
 **33. `size_excluded_bivalency` is a boolean column, not a `moa_call` value.** Earlier v1.2 builds
 returned `moa_call == "size_excluded_bivalency"` and `moa_basis == "size_prior"`. Code that still
@@ -2673,6 +2731,38 @@ and read the call from one frame; do not recompute it from a pruned `bm_interact
 frames without `moa_call`; read as v1.2 files they would silently give the wrong PROTAC set. The
 loaders check for `moa_call` and `size_excluded_bivalency` for that reason. When you add a loader, do
 the same, or read through `scripts/modality_sets.py`.
+
+**38. HTTP 429 is not "no sequence".** Step 5.6c fetches one UniProt FASTA per accession and
+UniProt rate-limits bursts. In the 2026-11-13 re-run 2,189 of 2,306 requests came back 429 and
+`NumberingBridge` recorded every one as unavailable — it put the accession in `_failed_fetch`, and
+`prefetch()` skips everything in `_failed_fetch`, so even a second call would have asked for
+nothing. 98.9% of 255,994 sites came out unconvertible (a healthy build converts ~99.5%), and every
+UniProt-frame result downstream — the ubiquitination accessibility classification, the PDB-observed
+vs UniProt-annotated binding residues, the conservation overlap — was empty, without an error.
+
+`scripts/uniprot_numbering.py` now separates the two outcomes. A real answer (404 and the like)
+is permanent: `_failed_fetch`, not asked for again. No answer (429, 5xx, timeout, connection
+error) is retried per accession with a pause that honours `Retry-After` and doubles each attempt,
+slows the rest of the run after a 429, ends a pass after `circuit_breaker` unanswered requests in a
+row (so a rate-limit storm costs a pause, not hours), and lands in `_refused`, which the next
+`prefetch()` asks for again. `prefetch(accessions, retry_rounds=N)` repeats that with a longer pause
+each round and returns `{requested, held, unavailable, pending, n_fetched}`; `pending` is what a
+caller that needs complete coverage must treat as a failure.
+
+Step 5.6c uses that: it **stops**, before the maps are built and before anything downstream is
+written, if more than 1% of accessions are still unanswered
+(`NUMBERING_MAX_UNANSWERED_FRACTION`), and **stops before re-saving `df_final_all`** if fewer than 50%
+of sites have a validated map (`NUMBERING_MIN_CONVERTED`; `ALLOW_LOW_NUMBERING_COVERAGE` overrides).
+
+**39. A numbering cache could hold thousands of sequences and still yield almost no maps.**
+`entity_to_uniprot_map` stored an EMPTY map whenever the sequence was missing, and an empty map is
+cached like any other. It was not rebuilt when the sequence arrived later, so the cache loaded
+"5,028 sequences, 12,102 maps" and then reported "159 built, 11,943 empty". Two changes: an empty
+map is no longer cached while its sequence is missing (that emptiness says nothing about the
+construct), and a cache written by the old code is repaired on load — an empty map whose accession
+now has a sequence is dropped and rebuilt locally (no requests; the load message says how many).
+`summarise_audit` also printed an empty "worst proteins" table when `protein_name` was null (the
+pipeline's dataset-wide audit), because `groupby` drops null keys; it now keeps them.
 
 ### 32d. §26's recommendation was tested and is superseded
 
@@ -2876,7 +2966,7 @@ evaluation is local, about 1.3 s per 20,000 bound molecules.
 A large compound therefore decides an entry that also holds a small fragment, and the small fragment
 cannot outvote it.
 
-**Final subsets (Step 6.1).**
+**Final subsets (Step 6.1).** *(From 2026-11-18 the selections below are applied per bound molecule: §33f; the entry-level wording describes what each frame means.)*
 
 | Frame (file) | Weight | Selection |
 |---|---|---|
@@ -2906,3 +2996,224 @@ knows the file names.
 **To adopt.** Re-run from Step 5.5b (the Step 5.5 profiles are reused from their cache), then Step
 6.1; the later steps pick the `moa_*` columns up from `df_final`. Old `df_mglue*` files in
 `outputs/` are stale. The analysis notebooks need a re-run for new numbers (§15b).
+
+### 33f. Subsets are built per bound molecule (2026-11-18)
+
+**Why.** The call, the weight, the frequency, the covalent flag, the peptide label and the contact
+test belong to a bound molecule (CCD code + `boundMoleculeId`). Version 1.2's Step 6.1 decided them
+for the entry, which fails for an entry with molecules of different kinds: the entry-level call
+rested on one molecule chosen from a pool (§33e), an entry with a peptide left the glue, bivalent
+and hook subsets with it (`route_peptide_entries`), and an entry with a covalent fragment lost its
+non-covalent glue to the hook set. The maintainer asked that an entry stay in each frame it belongs
+to, holding only the respective molecule, and that CCD code and `boundMoleculeId` always accompany
+the call, so that a result can be checked and the molecule found afterwards.
+
+**Rules** (`scripts/bm_subsets.py`; the weights, ranges and thresholds are those of §33b/§33e):
+
+| Molecule | Subset |
+|---|---|
+| frequency > 60, or unknown | none (`reason_none` = `ligand_frequency` / `no_frequency`) |
+| covalent, 150-1700 Da | `df_mhook`; never also small / large / bivalent |
+| passes the contact test (>= `MIN_RESIDUE_CONTACTS` residues on >= 2 proteins) | 150-600 Da `df_small_glues` (every call); 600-1700 Da `df_large_glues` if its own `moa_call` is `glue_like`, else `df_bivalent`; a size-excluded molecule in the large band is in none and reported |
+| fails the contact test, not covalent, higher-order topology (150-600 Da only) or strong single-residue contact, **in an entry in which no molecule passes** | as the core stream by weight and call; `RESCUE_IN_PASSING_ENTRIES = True` drops the last condition |
+| peptide (Step 5.6d label) that passes the contact test | `df_peptide` (any weight); a rescued or covalent peptide goes there instead of the subset it would have been in |
+
+A molecule is in one subset (a molecule of exactly 600 Da is the exception: both bands). An entry
+is in as many subsets as it has molecule kinds, **one row per entry and subset**, and that row's
+bound-molecule-, entity- and CCD-keyed columns are cut to the molecules of the subset
+(`_prune_row(..., only_bms=...)`: proteins that touch only other molecules drop out; contact
+residues are counted at `MIN_RESIDUE_CONTACTS` when every molecule of the row passes the test and
+at 1 otherwise, as the rescue and hook paths did), the topology, peptide and macrocycle labels are
+recomputed, and the `moa_*` columns are derived from the kept molecules' per-molecule results:
+with one molecule the row's `moa_call` is that molecule's own call, so a row can no longer carry a
+call that rests on a molecule it does not hold.
+
+**Identification.** `moa_bm_id` + `moa_ccd_code` name the molecule the call rests on;
+`subset_bm_ids`, `subset_ccd_codes` and `subset_moa_calls` list the molecules of a row in the same
+order; `outputs/bound_molecule_moa.pkl` has one row per bound molecule of `df_final` with its
+call, basis, rule, evidence, flags, the subsets it is in and the reason when it is in none. An
+entry-level frame (`df_min2rescontact`, `df_final_all`) keeps the entry-level call and now also its
+`moa_ccd_code`; its `moa_per_bm` still lists every molecule, including any the row's pruning removed.
+
+**Consequences.** (1) Counts are molecule-level rows: an entry with a small glue and a PROTAC is
+two rows (`pdb_id.nunique()` for entries), and `modality_sets.union_glues` keeps both rows of an
+entry with a small and a large glue. (2) A peptide-mixed or covalent-mixed entry keeps its other
+molecules in the glue and bivalent sets, so those sets are larger than the entry-level routing made
+them. (3) Rescue is unchanged in scope (entries with no passing molecule), because widening it
+admits any weak molecule that makes two hydrogen bonds; the number it would add is printed
+(`rescue_candidate_in_passing_entry`). (4) `moa_bm_disagreement` of a subset row is computed over
+the row's molecules only; the entry-level disagreement stays in `df_final`. (5) The Ubi-pathway
+filter reads the UniProt list of the row, which follows its molecules: a row is in the pathway set
+when a protein that contacts its own molecule is a UPS protein, not when any protein of the entry is.
+
+## 34. The 2026-11-15 re-run — what code and prose have to know
+
+**34a. Numbering cache.** `NumberingBridge._maps` is keyed `(accession, sha1, min_block)`. An empty
+dict is never a valid map: `_load` drops every empty entry (message "dropped N empty maps (rebuilt on
+demand, local CPU only)") and `save()` writes only non-empty maps. Rebuilding is local CPU; the
+sequences are held. `resolve_site_map` provenance values are `identity`, `alignment`, `sifts`,
+`unvalidated`, `unavailable`. Pipeline gate: `NUMBERING_MIN_CONVERTED = 0.90`.
+
+**34b. Keyword baseline.** `BASE_FQ` in `keyword_search_comparison` is the Step 1 `FILTERS` polymer
+clauses; the cache signature is the `BASE_FQ` list. `external_validation` §Keyword reads that cache.
+
+**34c. Stage-conditional evidence.** In the miss diagnostics, `has_weight_qualifying_pair` returns
+`None` unless a ligand-sharing protein pair exists. Callers distinguish `None` ("not reached") from
+`False` ("reached, failed").
+
+**34d. UPS annotation is not an E3 list.** `ubi_uniprot_dict` is built from the UniProt keyword
+*Ubl conjugation pathway* plus free-text matches, so it admits proteins that merely touch the system
+(KRAS, HRAS, NRAS, prenyltransferase subunits, PPIA, PIN1). Step 5.4 prints the watch-listed ones. Any
+label "E3" on a UPS-derived table means "UPS-annotated protein" until the definition is tightened
+(`dataset_numbers.md` §0c).
+
+**34e. Statistical reading of the 2026-11-11 build (superseded by §35c for the 2026-11-18 build)** (clustered, BH within family): hydrophobicity
+UPS vs target and H-bond asymmetry (all three pairs) are significant; interface area is significant
+for the two hook comparisons and null for glue vs PROTAC; exclusion burden is null. These differ from
+§25b (v1.1), where only hydrophobicity and two H-bond pairs survived, because the sets were redefined
+(§32) — do not carry a v1.1 verdict into a v1.2 sentence.
+
+**34f. Precision.** A worklist is bound to the build it was drawn from; `external_validation` §9 checks
+the worklist's strata against the current build and says when they differ.
+
+**34g. Rule B2 (stray shared atoms).** B1 demands that every shared atom lie on the connection between the
+patches. A second protein that also grazes one or two atoms of the first protein's own patch (a contact
+that exists only because the proteins are brought together) failed that test and fell to the secondary
+vote, which could leave the entry `inconclusive` or even vote it `glue_like`. B2 tolerates up to
+`MAX_STRAY_SHARED` shared atoms (3; 2 in the first measurement; ≤ `STRAY_SHARED_MAX_FRAC = 35%` of the smaller patch), wherever they lie
+on the molecule. An earlier draft also required each to be on the connection or within 2 bonds of a patch
+(descriptor `shared_placed`); it was removed at the maintainer's request (on the 2026-11-16 data it had excluded 17 entries that the final rule calls `bivalent_like`). It is
+declared, not fitted; it needs the bond graph; `MAX_STRAY_SHARED = 0` switches it off. It changes calls only
+for entries whose geometry was previously undecided, but geometry outranks the secondary vote, so entries
+decided by the vote can change too: the Step 5.5b report lists the entries each rule decided.
+
+**34j. G3 narrowed, rule B3 (cores).** `end_separation` is the shortest bond path between *any* atom of one
+side's own patch and *any* atom of the other's, so one pair of atoms at a junction decided G3 however large
+and well separated the rest of the patches were. A side's **core** is its own atoms at least
+`SEPARATED_MIN_BONDS` (4) bonds from the other side's own patch (`n_core_a/b`; atoms in another component of
+the molecule count as far). G3 now needs a side with fewer than `MIN_CORE_ATOMS` (6) core atoms; B3 calls
+`bivalent_like` when both sides have at least that many, the patches are ≤ 3 bonds apart, and no more than
+`MAX_STRAY_SHARED` (3) atoms / `STRAY_SHARED_MAX_FRAC` (35%) are shared. `MIN_CORE_ATOMS` is declared, not
+fitted, and deliberately larger than `MIN_END_ATOMS` (3): the patches already touch, so the question is
+whether the rest is a real moiety. `None` restores the v1.2.0 G3 and disables B3. A known risk is a
+macrocyclic natural glue with contiguous patches (rapamycin, FK506, cyclosporin) being pulled out of G3:
+inspect the "G3 → B3" count of the Step 5.5b report and the entries behind it before quoting a figure.
+
+**34k. Bond graphs are heavy-atom graphs.** Hydrogens are stripped by `strip_hydrogens()` when a CCD graph is
+built and each time a cached graph is read (the v1.2 caches held hydrogens: `heavy_atoms` was the total atom
+count). `heavy_atoms` is the denominator of the engaged fractions of the secondary criteria; the geometry rules
+do not use it. A graph read from the cache by any other code must go through `fetch_ccd_graphs` or
+`strip_hydrogens`.
+
+**34l. `two_site_contact`: a measurement beside the call.** A bivalent *glue* (a pocket-bound end, a linker, and
+a stretch between the two proteins; 9sv3/A1JQT is the example) and a PROTAC overlap in everything the contacts
+show, so the call stays three-valued and B3 still calls such molecules `bivalent_like`. What is recorded instead
+is, per bound molecule and per protein side, the *far group* (the side's own-patch atoms at least
+`ANCHOR_FAR_BONDS` = 4 bonds from the partner's patch; shared atoms are at distance 0, so never far), the *near group*
+(the rest of its patch) and the *gap* (shortest bond path between the two), as `anchor_side`,
+`anchor_far_atoms`, `anchor_near_atoms`, `anchor_gap` in `moa_per_bm` (side chosen: one meeting the thresholds, else the
+larger far group). `two_site_contact` is True at far >= `MIN_ANCHOR_ATOMS` (10), near >= `MIN_ANCHOR_NEAR_ATOMS` (2) and
+gap >= `MIN_ANCHOR_GAP` (6); the entry columns `moa_two_site_contact` (nullable boolean, `<NA>` without a bond graph)
+and `moa_two_site_bm_id` take any bound molecule of the entry, not only the one the call rests on. The thresholds were
+declared from the B3 survey (far group and gap distributions of 91 in-scope B3 bound molecules, 52 compounds), not fitted to
+labels. **What it is not:** a glue/PROTAC classifier. On the 13 compounds that pass it, the maintainer's chemical
+labels were 5 bivalent glues (gaps 12.5-15), 5 PROTACs (gaps 6-12), 1 in between (gap 7) and 1 lipopolysaccharide
+(JSG); the gap ranges nearly touch (12 vs 12.5), so no threshold is hard-coded between the two. Those 11 labels are a
+sanity set for the flag, not training data. Distinguishing the two chemically needs the induced protein-protein
+interface (do the proteins contact each other next to the ligand), which the contacts alone cannot show.
+`MIN_ANCHOR_ATOMS = None` switches the flag off and keeps the descriptors. Not yet run on a full build.
+
+**34h. `external_validation.ipynb` layout.** §3 gold standards, §4 recall, §5 miss analysis, §6 keyword
+baseline, §7 mechanism call against curated labels, §8 summary and conclusions, §9 precision.
+
+**34i. `keyword_search_comparison.ipynb` memory and retrieval cache.** The structural baseline is 157,327
+entries. Retrieve it with `fl=pdb_id` and reduce each page as it arrives; never hold full Solr documents.
+Two further rules, after the first fix did not stop the WSL abort:
+(1) *Load the pipeline pickles one at a time and keep only the columns used* (`pdb_id`; for `df_final_all`
+also `title`, `citation_title`, `deposition_year`). The pickles carry large per-entry columns the notebook never reads,
+and nine of them held at once was the largest object in the session. A pickle cannot be read in part, so the peak is the
+largest single file (`df_final_all`), not the sum.
+(2) *The retrieval is cached like every other PDB retrieval.* `scripts/keyword_search.py` stores each page under the
+file `keyword_search_pdbe_<release>.pkl` (`ReleaseCache`; `PDB_RELEASE_DATE`, `FORCE_REFETCH` in the notebook's
+first cell). The cache is written every 10 pages, so an aborted run resumes at the first missing page. A page key carries
+a fingerprint of the filter list, the requested fields and the page size, so a changed `BASE_FQ` is a miss. Before a
+query is resumed its `numFound` is asked again (`rows=0`); if it differs from the one the stored pages were taken under,
+the stored pages of that query are dropped, because Solr `start` offsets no longer line up. A page with no documents is
+an error and is never stored. `keyword_search_pdbe_hits.pkl` stays as the export read by `external_validation` (layout
+unchanged), with `.meta.json` recording the release; `external_validation` warns when that release differs from Step 1's.
+
+---
+
+## 35. The 2026-11-18 re-run (per-molecule Step 6.1) — what code and prose have to know
+
+All seven notebooks were re-run on the build of 2026-11-18 (PDB release 2026-11-11, 10,793 validated entries,
+106,191 bound molecules). The numbers are in `dataset_numbers.md`; this section records what code and prose
+have to know.
+
+**35a. A count names its unit.** Rows, entries and bound molecules differ in every subset. `df_small_glues` has
+2,733 rows = 2,733 entries and 9,170 molecules (symmetric complexes carry many copies of one ligand). The glue
+modality is the union of the small and large rows: 3,586 rows over 3,409 entries. 414 entries are in more than one
+subset. In the UPS reference set 407 rows = 401 entries, because six entries hold a glue molecule and a bivalent or
+covalent molecule; modality assignment in the entry-level analyses (PISA, interface area, H-bond asymmetry) gives
+each entry one label, glue first (215 + 104 + 82 = 401). Count entries with `pdb_id.nunique()`, and use
+`modality_sets.overlap_report` for the overlaps.
+
+**35b. `size_excluded_in_large_band` is a guard, not a category.** The molecule-level reason for no subset is one of
+`ligand_frequency` (89,083), `below_min_residues_entry_has_passing_molecule` (1,137), `below_min_residues` (539),
+`weight_outside_bands` (16). `size_excluded_in_large_band` (a 600–1,700 Da molecule whose size label would route a
+glue-like molecule away) was 0; a non-zero value means the weight bands and `MOA_SIZE_EXCLUSION_DA` disagree
+(gotcha 27).
+
+**35c. Statistical reading of the 2026-11-18 build** (clustered, BH within family; `dataset_numbers.md` §7):
+hydrophobicity UPS vs target (r −0.359) and the glue-vs-PROTAC and hook-vs-PROTAC H-bond asymmetries (r 0.642,
+0.710) are significant; glue vs hook H-bond asymmetry and glue vs hook interface area are null (p_adj 0.058,
+0.086); interface area is significant only for PROTAC vs hook (r −0.502, p_adj 0.0071); glue vs PROTAC area and
+all exclusion-burden comparisons are null. The glue-vs-hook results moved between the 2026-11-15 and 2026-11-18
+builds, so they sit near the 0.05 line and carry no argument. §34e is the 2026-11-15 reading.
+
+**35d. The UPS annotation, quantified.** `dataset_analysis` §5 counts the entries whose only UPS-annotated protein is
+a known non-E3: glue 65/215 (30.2%), hook 60/84 (71.4%), PROTAC 36/108 (33.3%). Non-E3 proteins that carry the
+annotation: RASK_HUMAN (88 entries), PIN1 (24), R1AB_SARS2 (11), OGT1 (11), PGTB2_RAT (8), RASN (5), RASH (5),
+PGTB2_HUMAN (2). The decision (curated E3 list, or relabel as ubiquitin-pathway-annotated) is open and must come
+before any statistic is frozen. See §34d.
+
+**35e. The mechanism call against curated labels (rules B1–B3, narrowed G3).** Entry-level calls: 10,097
+`glue_like`, 562 `bivalent_like`, 134 `ambiguous`. B3 decided 278 entries (251 of them G3 under the v1.2.0 rule).
+Against 293 curated structures (74 in the 600–1,700 Da zone) agreement is 77.1% over 34 independent systems
+(72.9% per entry); curated PROTACs 22/24 entries correct, curated glues 29/46. The 19 disagreements are mostly B3
+calls on curated glues (the 8tb* series, 9bhq, 9bi1, 9bi2) and one B1 (8voj). Quote both rates and the unit;
+`external_validation` §7 is a check, not a tuning target (§34g, §34j). Open: macrocyclic natural glues (rapamycin,
+FK506, cyclosporin) leaving G3, and the two-site flag over all rules (`moa_two_site_contact`: 652 entries, 6.0%).
+
+**35f. Same-compound labels (`dataset_analysis` §2b).** 305 of 877 assessable CCDs (34.8%) carry more than one
+label; 245 (27.9%) carry both `glue_like` and `bivalent_like`. The count is dominated by promiscuous, non-designed
+compounds (NAG 1,260 structures, lipids, cofactors) and is not a statement about designed chemistry. The cell
+now also prints the reading restricted to the designed scope (`moa_analysis.restrict_to_ccds(bm, scope)`;
+`ccd_moa_label_conflicts_decided_designed_scope.csv`); it has not been run on a real build.
+
+**35g. Notebook text guards (`tests/test_notebook_text_run6.py`).** Repeated TOC lines and sentences came from
+non-idempotent patch scripts; a hard-coded count ("six targets") and a hard-coded reason ("frequency 27 > 60") were
+true on the build they were written for and false on the next. Any number or reason in a notebook's prose or print
+must be computed from the data in the same cell. Figure 5 of `small_molecule_compound_analysis` is drawn from the
+designed scope (`df_compound_summary.loc[…isin(ccds_scope)]`), as is every other statistic in that notebook.
+
+**35h. SNAPSHOT.** `pipeline_git_commit` is the last commit, not the code that ran; `pipeline_git_dirty`
+(`git status --porcelain --untracked-files=no`) is non-empty when the working tree differs. New keys:
+`subset_unit` (`bound_molecule`), `rescue_in_passing_entries`, `moa_max_stray_shared`, `moa_min_core_atoms`. Commit
+before the release run, then re-run the snapshot cell.
+
+**35i. Hook subset.** The hook set fell from 1,532 entries (2026-11-15) to 972 because the covalent bound molecule
+itself must pass the frequency (≤ 60) and weight (150–1,700 Da) gates; before, an entry qualified when any of its
+molecules did. This is an inference; verify with `bound_molecule_moa` (`covalent`, `reason_none`).
+
+**35j. Ubiquitination peptide-target removal** is by `uniprot_id`, so it removes every row of a peptide-side target
+protein, including a non-peptide row of the same protein (e.g. a KRAS row). Seven target rows were removed on this build.
+
+**35k. Keyword comparison baseline.** The structural baseline from the live index holds 75,017 entries
+(158,014 entities); Step 1 holds 74,856. The difference is index drift between the two retrievals, and every
+validated entry is in the baseline (0 pre-filter false negatives). Quote the baseline size with the keyword recall.
+
+**35l. Precision.** The v1.2 worklist (drawn 2026-11-16, strata 10,392 / 275 / 88 / 38) is unadjudicated and has
+drifted against this build (glue 209, hook 84, PROTAC 108). Move it aside and re-draw (same seed) before
+adjudicating (§34f).
+

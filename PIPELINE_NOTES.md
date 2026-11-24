@@ -12,11 +12,11 @@ what changed between releases, see [`CHANGELOG.md`](CHANGELOG.md).
 | Step | What it does | Output |
 |---|---|---|
 | 1 | **PDB search and metadata retrieval** — PDBe Solr query for entries with ≥ 2 protein entities and at least one non-polymer ligand | `pdb_data` (dict) |
-| 2 | **Coarse complex filtering** — drops incomplete metadata, single-protein entries, water/ion-only ligands; enforces shared-ligand MW ≥ 150 Da, protein MW ≥ 2,000 Da, and a mutual-PPI annotation | `df_pdbs_filtered__sharedligand_mw_ppi` |
+| 2 | **Coarse complex filtering** — drops incomplete metadata, single-protein entries, water/ion-only ligands; enforces shared-ligand MW ≥ 150 Da, an asymmetric protein floor (one partner > 2,000 Da, the other > 300 Da) and real UniProt accessions. The mutual-PPI annotation is recorded in `pair_provenance` rather than required; Step 2b then requires the two proteins to share a deposited assembly, keeping and counting any pair whose membership cannot be determined | `df_pdbs_filtered__sharedligand_mw_ppi` |
 | 3 | **Entity and ligand mapping** — protein and ligand entity dictionaries, weights, chain assignments, UniProt mappings | same frame, 3 columns added |
 | 4 | **Binding-site validation — the decisive check.** The PDBe Graph API confirms that the *same bound-molecule instance* contacts two or more distinct protein entities. One pass only, at `min_residues=1` | `df_final` |
 | 5 | **Enrichment** — UniProt names, ligand properties and PDB prevalence, P1/P2 roles, bound-molecule interaction profiles, compound annotation, numbering frames, scope verdict, PISA, conservation | columns added in place, plus two companion files |
-| 6 | **Final filtering and subsets** — the three modality subsets and their UPS-filtered variants | `df_mglue`, `df_bivalent`, `df_mhook` + `*_ubipathway` |
+| 6 | **Final filtering and subsets** — small glues, large glues, bivalent molecules and hooks, and their UPS-filtered variants | `df_small_glues` (150–600 Da), `df_large_glues` and `df_bivalent` (600–1700 Da, split by `moa_call`), `df_mhook`, `df_peptide` + `*_ubipathway`; built per bound molecule, with `bound_molecule_moa` |
 
 **Step 4 is what makes this database different from a metadata query.** Everything before it
 produces candidates; Step 4 is the only place a bridging claim is confirmed against the structure.
@@ -29,13 +29,14 @@ re-derived in Step 6.1 **without further API calls** — so there is exactly one
 |---|---|
 | 5.1 | Ligand PDB frequency |
 | 5.2 | P1/P2 role assignment, `bridging_topology` |
-| 5.3 | UniProt name mapping |
+| 5.3 | UniProt name mapping — kept in `outputs/uniprot_entry_names.pkl`; a rerun requests only accessions not in the file |
 | 5.4 | UPS pathway protein set (`ubi_uniprots` / `other_uniprots`) |
-| 5.5 | Bound-molecule interaction retrieval + covalent-bond assessment |
+| 5.5 | Bound-molecule interaction retrieval (including the ligand atoms each protein touches) + covalent-bond assessment |
+| 5.5b | Mechanism-of-action call (`moa_call`) for every bridging compound from those ligand atoms; saves `df_final_all` |
 | 5.6 | Compound annotation — six lookup tables, through `compound_cache.py` |
 | 5.6b | Ligand chemical class (ClassyFire + PDBe cofactors + `compound_type`) |
 | 5.6c | Residue-numbering bridge — construct ⇄ UniProt maps, **and** writes `residues_involvement_uniprot` onto `df_final`. The only place canonical sequences are fetched |
-| 5.6d | Designed-chemistry scope verdict per bridging CCD (§3 below) |
+| 5.6d | Designed-chemistry scope verdict per bridging CCD (§3 below); also writes `peptide_ligand`, `n_peptide_bonds`, `peptide_ligand_ccds` and `macrocycle_ligand`, `max_ring_size`, `macrocycle_ligand_ccds` into `df_final_all` — **re-run 5.6d before 6.1** (Step 6.1 reads the label and warns if the verdict table predates it) |
 | 5.7 | PISA protein–protein interfaces (optional, separate file) |
 | 5.8 | Evolutionary conservation — protein–ligand and optional protein–protein layers |
 
@@ -107,7 +108,7 @@ A bridging compound is **in scope** (designed chemistry) unless any of three ter
 ```
 excluded  ⟸  ligand_class ∈ {cofactor classes, lipid, nucleotide, …}
           ∪  frequency_in_pdb > 60
-          ∪  SMARTS substructure ∈ {prenyl, polyene, tetrapyrrole}
+          ∪  SMARTS / structural substructure ∈ {prenyl, polyene, glycan, polyether, acyl_lipid, metal_cluster, tetrapyrrole}
 ```
 
 On the current build **1,952 of 2,425** bridging CCDs are in scope. The rule is applied once in
@@ -151,6 +152,66 @@ threshold-free and unaffected — glue 98.8%, hook 100.0%, PROTAC 97.4%.
 130 entries are missing from the interface layer entirely, dropped by the `max_response_mb=25`
 guard. That omission correlates with assembly size, so it is stamped in `SNAPSHOT.json` as
 `pisa_skipped_too_large` rather than left in a notebook log.
+
+---
+
+## 4b. Glue versus bivalent: the mechanism call
+
+A molecular weight cannot tell a large glue from a compact bivalent degrader. Step 5.5b therefore
+adds a `moa_call` from the ligand atoms each protein touches (`scripts/moa_classifier.py`), and it
+makes the call for **every** bridging compound, small or large. For the two proteins touching the
+most ligand atoms, an atom is *own* to a side if only that side touches it and *shared* if both do;
+distances are bond counts on the compound's bond graph (PDBe chemical-component atoms and bonds,
+cached in `outputs/ccd_bond_graph_cache_<release>.pkl`).
+
+| Step | Condition | Call |
+|---|---|---|
+| G1 | one side has < 3 own atoms | `glue_like` |
+| G2 | ≥ 50% of the smaller patch is shared | `glue_like` |
+| G3 | the own patches are ≤ 2 bonds apart and a side has < 6 core atoms (own atoms ≥ 4 bonds from the other patch) | `glue_like` |
+| B1 | each side ≥ 3 own atoms, ≤ 20% shared, own patches ≥ 4 bonds apart, every shared atom on the connection | `bivalent_like` |
+| B2 | as B1, but ≤ 3 stray shared atoms (≤ 35% of the smaller patch), anywhere on the molecule | `bivalent_like` |
+| B3 | patches ≤ 3 bonds apart, but both sides have ≥ 6 core atoms; ≤ 3 shared atoms, ≤ 35% | `bivalent_like` |
+| Secondary | five weaker criteria vote (≥ 3 answerable, lead of 2) | the leading call |
+| Otherwise | | `ambiguous` |
+
+`moa_basis` ∈ {`atom_geometry`, `secondary_evidence`, `inconclusive`, `no_ligand_atoms`} records which
+of these decided the call. A missing ligand-atom set or bond graph makes a rule abstain; it is never
+scored as overlap or as separation.
+
+**Weight is a label, not an input.** `size_excluded_bivalency` is a separate true/false column: the
+entry's bridging compounds are all lighter than `MOA_SIZE_EXCLUSION_DA` (default 600 Da, below the
+smallest known bivalent PROTAC at about 650 Da; a compound of unknown weight counts as not small).
+Because the call ignores weight, the label is a validation check: a size-excluded entry is expected
+to be `glue_like`. Step 5.5b prints `size_excluded_bivalency × moa_call` and `× moa_basis`;
+`dataset_analysis.ipynb` §2b lists the exceptions per bound molecule. An `ambiguous` size-excluded
+entry is usually missing atom data (`no_ligand_atoms`), not a contradiction.
+
+**The entry call.** An entry may hold several bridging bound molecules. Those not size-excluded form
+the pool (all of them if every one is small). Within the pool, among decided calls, an
+`atom_geometry` call outranks a `secondary_evidence` call, then the bound molecule touching more
+ligand atoms wins, then the lower `bm_id`. No decided call in the pool means `ambiguous`.
+`moa_bm_disagreement` flags entries whose bound molecules, over the whole entry, reached different
+decided calls.
+
+**Cost.** No additional API call. The contacts (Step 5.5) and the bond graph (fetched once per
+compound, now for every bridging compound) were already needed; evaluating the rules on the
+small compounds is about 1.3 s of local computation per 20,000 bound molecules.
+
+**What Step 6.1 does with it.** (From 2026-11-18 per bound molecule, `scripts/bm_subsets.py`, assumptions §33f: an entry is one row in each subset one of its molecules belongs to and the row holds only those molecules, so "entry-level call" below means the call of the row's molecules.) The >600 Da stream is split by call: `glue_like` →
+`df_large_glues`; `bivalent_like` or `ambiguous` → `df_bivalent`. `ambiguous` stays on the
+bivalent side because a compound this large whose contacts do not show one shared face is not
+called a glue. `df_small_glues` keeps every call. The sets can overlap (an entry with a small and a
+large compound). The call is computed on the unpruned `df_final` and not recomputed after the
+residue-contact pruning.
+
+The thresholds are declared, not fitted — there are 29 independent PROTAC systems in the UPS subset —
+and are scored against curated labels in `external_validation.ipynb` §7, per basis.
+
+**Read `moa_basis` before the share of `ambiguous`.** `no_ligand_atoms` means the atom-level
+contacts were never recorded and is a data problem; `inconclusive` means they were recorded
+and do not settle the question. Step 5.5's check cell separates the two causes of missing atoms
+(no protein contact mapped at all, versus contacts mapped without atom names).
 
 ---
 
@@ -255,10 +316,11 @@ external; the second looked identical and was ours.
 
 ### Keep the compound cache, delete the keyword cache
 
-- **Keep** `outputs/compound_annotation_cache.pkl` across runs. It is what protects coverage from a
-  transient network failure.
-- **Delete** `outputs/keyword_search_pdbe_hits.pkl` before a release run (or set
-  `FORCE_REFRESH = True`), or the keyword notebook reports a fresh hit count beside cached figures.
+- **Keep** the release's cache files across runs, above all `outputs/compound_annotation_cache_<release>.pkl`.
+  They are what protects coverage from a transient network failure.
+- **Keep** `outputs/keyword_search_pdbe_<release>.pkl`; it is the keyword notebook's release-keyed
+  retrieval cache (set `PDB_RELEASE_DATE` and `FORCE_REFETCH` in its first cell, as in the main pipeline).
+  A new release has a new file name, so nothing needs deleting, and a cache can no longer be mixed with fresh figures.
   That notebook **fails by stalling, not by raising**, and has twice been saved half-run — check
   `execution_count` continuity afterwards.
 
@@ -274,6 +336,13 @@ compared with a UniProt annotation.
 | `_entityseq` | entity-sequence position (`label_seq_id`) — what the pipeline produces | `residues_involvement_entityseq`, `residues_entityseq`, `pisa_data["ip_residues_by_entity_entityseq"]`, both conservation columns |
 | `_uniprot` | UniProt canonical position | anything compared with UniProt, PhosphoSitePlus or mUbiSiDa |
 | `_author` | author numbering | `bm_interaction_profile["by_entity_residues"][…]["author_residue_number"]`, mmCIF coordinates |
+
+**Step 5.6c is only as good as UniProt's answers.** A 429 (rate limit) is retried with a pause and
+is never recorded as "no sequence"; the step stops, before the maps are built and before
+`df_final_all` is touched, if more than 1% of accessions stay unanswered or fewer than 50% of sites
+convert. A healthy build converts ~99.5%; a build that reports ~1% has failed, whatever the notebook
+prints afterwards. The primary accession that keys each entity is the **first** real one in the
+order Solr listed them (Step 3) — it is never sorted.
 
 Since v1.1 the release ships **both** the entity-sequence and the UniProt frame, written upstream in
 Step 5.6c, so no analysis notebook has to convert. 210,024 sites, **209,054 converted (99.5%)**;
@@ -327,18 +396,79 @@ canonical sequence. A count is not a position, so `residue_count` keeps its name
 
 ---
 
+### 8b. Found in the 2026-11-15 re-run
+
+- **A stale empty map in the numbering cache looks exactly like "no contacts here".** The cache is
+  persisted, so a map built while its sequence was missing (HTTP 429) stays `{}` after the sequence
+  arrives. Symptom: Step 5.6c audits ~170k sites with ~27% `unavailable` and a UniProt frame converting
+  ~72%. The module now drops every empty map on load and never writes one; the pipeline gate is 0.90.
+  If the unavailable share is above a few percent, check this before blaming UniProt.
+- **Keyword baseline = Step 1 filters.** `keyword_search_comparison` measures keywords against the
+  structural pre-filter; if `BASE_FQ` and Step 1's `FILTERS` differ the recall is against another
+  universe. The hit cache carries its `BASE_FQ`; run the keyword notebook before `external_validation`.
+- **A diagnostic that depends on a stage must know whether the stage was reached.**
+  `has_weight_qualifying_pair` is `None` when no ligand-sharing protein pair exists; treating `None`
+  as `False` reported absent evidence for questions never asked.
+- **A precision worklist belongs to one build.** The supplied worklist predates v1.2; its figures
+  (91.9% structural, 11.8% induced-proximity) describe that build and must be labelled so.
+- **Hard-coded statistics in notebook prose drift.** After a rescope, the v1.1 claims "area is null"
+  and "H-bond asymmetry is the only surviving difference" remained in markdown and in figure titles,
+  contradicting the printed tables. Titles and annotations that state a verdict are computed from the
+  result frame; prose points to the printed table.
+
+### 8b2. Found in the 2026-11-18 re-run
+
+- **A notebook's prose and prints are tested against the build they were written for.** Four defects were true on
+  the previous build and false on this one: a hard-coded "six targets" (hook set), a hard-coded exclusion reason
+  ("frequency 27 > 60"), a note saying the saved outputs predated the subsets, and Figure 5 drawn from a table other
+  than the one the rest of the notebook used. Compute every number and reason from the data in the same cell
+  (`tests/test_notebook_text_run6.py`).
+- **A non-idempotent patch script repeats text.** The dataset-analysis TOC line and one sentence appeared seven
+  times. Patch scripts must check for their own insertion before adding it (`patch_v13_run6.py` does).
+- **A scope must be applied to figures too.** A statistic restricted to the designed scope next to a figure
+  drawn from all compounds is two different populations under one caption.
+- **The recorded commit is not the code that ran** when the tree is dirty. The snapshot now carries
+  `pipeline_git_dirty`; commit before a release run.
+- **Entry counts and molecule counts differ by a factor.** 2,733 small-glue entries hold 9,170 bound molecules. A
+  figure that does not name its unit cannot be checked.
+- **The share of same-compound label conflicts is a property of the background.** 34.8% of CCDs carry two labels,
+  but the head of the list is NAG and other non-designed compounds. Read it with the designed-scope reading.
+- **UPS-annotated is not E3.** 65 of 215 glue, 60 of 84 hook and 36 of 108 PROTAC UPS entries rest only on a
+  non-E3 protein (`dataset_numbers.md` §0c).
+
+### 8c. Reading a mechanism call that surprises you
+
+`moa_evidence` of an `inconclusive` entry lists the numbers the geometry rules saw: own atoms per side,
+shared atoms and their share, bonds between the patches, and whether the shared atoms are on the
+connection and the core atoms per side (own atoms ≥ 4 bonds from the other patch). Two separable patches
+with up to three stray shared atoms are B2 (patches ≥ 4 bonds apart) or B3 (≤ 3 bonds apart, ≥ 6 core atoms
+per side); an entry that is still inconclusive has more shared atoms, a share above 35%, or too few core
+atoms. `MAX_STRAY_SHARED`, `STRAY_SHARED_MAX_FRAC` and `MIN_CORE_ATOMS` in `scripts/moa_classifier.py` are the declared levers; the
+Step 5.5b report counts the entries each geometry rule decided. Do not tune them on the curated labels
+(`external_validation.ipynb` §7 is a falsification test, not a loop).
+
 ## 9. Running a release build
 
 The order matters, and two of these have gone wrong before.
 
 **Before the run**
 
-- Delete `outputs/keyword_search_pdbe_hits.pkl`, or set `FORCE_REFRESH = True` in
-  `keyword_search_comparison.ipynb`. Otherwise the keyword benchmark reports a fresh hit count
-  beside cached figures.
-- **Keep** `outputs/compound_annotation_cache.pkl`. It is what protects compound coverage from a
-  transient network failure, and deleting it is how a build ends up at 70% coverage for no reason
+- Set `PDB_RELEASE_DATE` (the pipeline's release) in `keyword_search_comparison.ipynb`; its retrieval
+  cache `keyword_search_pdbe_<release>.pkl` is then release-keyed, resumable and replaced only by
+  `FORCE_REFETCH = True`. The notebook warns when the release differs from `step1_pdb_ids.json`.
+- Set `PDB_RELEASE_DATE` and `FORCE_REFETCH` once, in the *Pipeline settings* cell. Every PDB-reading
+  step (1, 2b, 4, 5.1, 5.5, 5.5b, 5.6, 5.7, 5.8) caches under `<step>_<release>.pkl`; there is no
+  per-step date or switch. For a new release, set the date to the current Wednesday release: the old
+  release's files stay on disk and are not read. `FORCE_REFETCH = True` retrieves everything again.
+- **Keep** `outputs/compound_annotation_cache_<release>.pkl`. It is what protects compound coverage from
+  a transient network failure, and deleting it is how a build ends up at 70% coverage for no reason
   (section 6).
+- **Read the cache lines.** Each cache prints, when its step starts, what it found on disk. If a
+  step later reports `0 entries from cache`, that line says why: no file, a file for another
+  release (listed by name), a file that could not be read, a file that is not a release cache, or
+  `FORCE_REFETCH`. If the file loaded and nothing was reused, the step summary's `n_changed` counts
+  entries whose input fingerprint differs from the cached one. Steps 4 and 5.5 save their cache every
+  1,000 entries, so a run that is interrupted resumes from the last chunk.
 - Decide whether this is a new PDB release. If it is, the entry counts will move and every number
   quoted anywhere has to be re-derived from the new `SNAPSHOT.json`.
 - `uv run pytest tests/ -q` should pass before you start, not after.
@@ -368,6 +498,11 @@ line that tells you whether to trust what follows.
    below 100%, check the unanswered column before blaming PDBe: that column exists because a timeout
    and a genuine absence were once indistinguishable, and the fault was ours (section 6).
 
+Also read the validation table Step 5.5b prints, `size_excluded_bivalency × moa_call`. Size-excluded
+entries are expected to be `glue_like`; a large `bivalent_like` or `ambiguous` share there means the
+rules or the contact data need a look before the subsets are used (`dataset_analysis.ipynb` §2b
+lists the exceptions).
+
 Then check `execution_count` continuity in every notebook. `keyword_search_comparison.ipynb` **fails
 by stalling, not by raising**, and has twice been saved half-run. A gap in the sequence, or a
 notebook with no counts at all, means it did not finish:
@@ -394,7 +529,14 @@ dependencies move underneath it:
 1. **PDBe recomputed annotations** — the mutual-PPI and interaction fields Step 2 reads (§6).
 2. **ClassyFire** — frozen since 2023, so its 404 rate is itself a moving target if it ever resumes.
 3. **UniProt canonical sequences** — the numbering maps are built against whatever is current; the
-   cache in the deposit is the record of what was used.
+   cache in the deposit is the record of what was used. The same holds for every release-keyed
+   cache: PDBe cannot be asked for an older release, so the `<step>_<release>.pkl` files are the
+   only record of what a release returned. UniProt requests (Step 5.3) are not covered by
+   `PDB_RELEASE_DATE`.
+
+The UniProt entry names of Step 5.3 are kept in `outputs/uniprot_entry_names.pkl`. The file carries no
+release in its name, because an entry name belongs to UniProt and changes rarely; it is part of what
+a deposit should contain.
 
 What makes a *result* reproducible is the deposited snapshot plus `SNAPSHOT.json`, not a re-run. A
 re-run on a later PDB release is a new build, and should be treated as one.
