@@ -261,3 +261,48 @@ def test_union_glues_keeps_both_molecules_of_an_entry():
     g = ms.union_glues(small, large)
     assert sorted(zip(g.pdb_id, g.glue_size_class)) == [
         ("a", "large"), ("a", "small"), ("b", "small"), ("c", "large"), ("e", "both")]
+
+
+# ---- v1.2.1: one covalent rule, shared by Step 5.5 and Step 6.1 ----------------------------
+# PDBe's interactions endpoint names exactly one covalent type, "covalent". The website's
+# "covalent clash" (9c5v / A1AUO) does not come back from the API and is a model-geometry
+# problem, not a bond, so it must NOT reach the hook subset.
+@pytest.mark.parametrize("label", ["covalent", "COVALENT", "Covalent"])
+def test_covalent_label_is_recognised_whatever_its_case(label):
+    assert bs.is_covalent_itype(label)
+
+
+@pytest.mark.parametrize("label", ["clash", "vdw_clash", "covalent clash", "covalent_clash",
+                                  "Covalent-Clash", "hbond", "covalently", ""])
+def test_other_labels_are_not_covalent(label):
+    assert not bs.is_covalent_itype(label)
+
+
+def test_a_covalent_clash_does_not_make_a_hook():
+    """9c5v / A1AUO: the website shows a covalent clash, the API returns clash + vdw_clash."""
+    clash = entry("9cla", {"1": ("CLS", 450.0, 3, "glue_like"), "2": ("GLU", 400.0, 5, "glue_like")},
+                  {"1 - 1": 4, "2 - 1": 4, "1 - 2": 5, "2 - 2": 5},
+                  {"1": {"1": {"clash": 1, "vdw_clash": 2, "covalent clash": 1}}})
+    t = table(pd.DataFrame([clash]))
+    assert not pick(t, "9cla", "1").covalent
+    assert pick(t, "9cla", "1").subsets == "small_glues"      # a glue, not a hook
+    prof = clash["bm_interaction_profile"]
+    assert bs.covalent_bm_set(prof) == set() and nh.covalent_bm_ids(prof) == []
+
+
+def test_a_covalent_bond_routes_the_molecule_to_the_hooks():
+    cov = entry("9cov", {"1": ("CVL", 450.0, 3, "glue_like"), "2": ("GLU", 400.0, 5, "glue_like")},
+                {"1 - 1": 4, "2 - 1": 4, "1 - 2": 5, "2 - 2": 5},
+                {"1": {"1": {"covalent": 1}}})
+    t = table(pd.DataFrame([cov]))
+    assert pick(t, "9cov", "1").covalent and pick(t, "9cov", "1").subsets == "mhook"
+    assert pick(t, "9cov", "2").subsets == "small_glues"      # its neighbour is unchanged
+    prof = cov["bm_interaction_profile"]
+    assert bs.covalent_bm_set(prof) == {"1"}
+    assert nh.covalent_bm_ids(prof) == ["1"]                  # Step 5.5 and Step 6.1 agree
+    assert nh.row_has_covalent_bond(pd.Series(cov))
+
+
+def test_zero_count_covalent_is_ignored():
+    prof = {"1": {"by_entity": {"1": {"covalent": 0, "hbond": 2}}}}
+    assert bs.covalent_bm_set(prof) == set() and nh.covalent_bm_ids(prof) == []

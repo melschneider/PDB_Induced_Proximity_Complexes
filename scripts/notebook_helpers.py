@@ -21,6 +21,10 @@ try:                                    # the mechanism columns of a restricted 
     from scripts.moa_classifier import restrict_moa as _moa_restrict
 except ImportError:                     # pragma: no cover  (run with scripts/ on sys.path)
     from moa_classifier import restrict_moa as _moa_restrict
+try:                                    # one covalent rule for Step 5.5 and Step 6.1
+    from scripts.bm_subsets import is_covalent_itype as _is_covalent_itype
+except ImportError:                     # pragma: no cover
+    from bm_subsets import is_covalent_itype as _is_covalent_itype
 
 # --- Filter thresholds (mirroring pipeline Step 6.1) ---
 MIN_RESIDUE_CONTACTS = 2
@@ -358,11 +362,13 @@ def row_has_strong_single_residue_interaction(row: pd.Series) -> bool:
 
 def covalent_bm_ids(profile: dict) -> list:
     """Return the bm_ids in one bm_interaction_profile whose ligand forms a
-    covalent bond to a contacted protein entity."""
+    covalent bond to a contacted protein entity (the rule is
+    bm_subsets.is_covalent_itype; the types are bm_subsets.COVALENT_ITYPES)."""
     hits = []
     for bm_id, bm_data in (profile or {}).items():
         for ent_counts in (bm_data.get("by_entity") or {}).values():
-            if ent_counts.get("covalent", 0) > 0:
+            if any(_is_covalent_itype(t) and (n or 0) > 0
+                   for t, n in (ent_counts or {}).items()):
                 hits.append(bm_id)
                 break
     return hits

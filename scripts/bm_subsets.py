@@ -27,7 +27,8 @@ The rules are those of the entry-level Step 6.1 of v1.2, applied to the molecule
               (the entry-level triage of earlier versions), it is not covalent and it has a
               higher-order topology (150-600 Da only) or a strong single-residue contact
               (150-600 Da -> small glues; 600-1700 Da -> large glues / bivalent)
-``covalent``  the molecule makes a covalent bond to a protein: molecular hook if its weight is
+``covalent``  the molecule makes a covalent bond to a protein (interaction type in
+              ``COVALENT_ITYPES``): molecular hook if its weight is
               150-1700 Da; it is never also a small, large or bivalent molecule
 ``peptide``   a peptide molecule goes to the peptide subset instead of the subsets it would
               otherwise be in; a core peptide needs no weight band (it is defined by chemistry)
@@ -43,7 +44,8 @@ import pandas as pd
 
 __all__ = [
     "SUBSET_NAMES", "BIVALENT_CALLS", "STRONG_PI_ITYPES", "STRONG_HBOND_ITYPES",
-    "MIN_STRONG_HBONDS", "bm_has_strong_contact", "covalent_bm_set", "assign_bound_molecules",
+    "MIN_STRONG_HBONDS", "COVALENT_ITYPES", "is_covalent_itype", "bm_has_strong_contact",
+    "covalent_bm_set", "assign_bound_molecules",
     "build_subset_frames", "format_assignment_report",
 ]
 
@@ -67,12 +69,35 @@ def _surviving_bms(residue_counts: Mapping, min_residues: int) -> set:
             if sum(1 for c in per_entity.values() if c >= min_residues) >= 2}
 
 
+# Interaction types that record a covalent protein-ligand bond. PDBe's bound-molecule
+# interactions endpoint names exactly one: "covalent". It is held here as a set, and compared
+# after lower-casing and mapping spaces and hyphens to underscores, so that a label that only
+# differs in case or separator still matches and a second spelling can be added in one place.
+#
+# "covalent clash" is NOT in this set. The PDBe entry pages show that phrase, but the API
+# returns "clash" / "vdw_clash" for those contacts and no covalent term (checked on 9c5v,
+# ligand A1AUO, release 2026-11-18, where the website shows a covalent clash and the API
+# reports none). A covalent clash on the website is a steric clash between atoms that are
+# covalently bonded, which usually means a geometry problem in the deposited model, not a
+# protein-ligand bond. Admitting it would route modelling errors into the hook subset.
+# The Step 5.5 scan prints every interaction type containing "coval" that this set does not
+# admit, so a genuinely new spelling in a later release shows up in the build.
+COVALENT_ITYPES = frozenset({"covalent"})
+
+
+def is_covalent_itype(itype) -> bool:
+    """True if an interaction-type label records a covalent bond (see ``COVALENT_ITYPES``)."""
+    key = str(itype).strip().lower().replace(" ", "_").replace("-", "_")
+    return key in COVALENT_ITYPES
+
+
 def covalent_bm_set(profile: Mapping | None) -> set:
-    """Bound molecules of one ``bm_interaction_profile`` that make a covalent bond to a protein."""
+    """Bound molecules of one ``bm_interaction_profile`` that make a covalent bond to a protein
+    (any interaction type in ``COVALENT_ITYPES``, see ``is_covalent_itype``)."""
     out = set()
     for bm_id, data in (profile or {}).items():
         for counts in ((data or {}).get("by_entity") or {}).values():
-            if counts.get("covalent", 0) > 0:
+            if any(is_covalent_itype(t) and (n or 0) > 0 for t, n in (counts or {}).items()):
                 out.add(str(bm_id))
                 break
     return out
