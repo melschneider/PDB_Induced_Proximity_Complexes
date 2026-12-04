@@ -142,8 +142,10 @@ def test_report_attributes_the_loss_to_the_right_threshold():
         (500.0, 0.50): (100, 55, 45, 0),     # area costs ~5 points
     })
     txt = pisa.format_sensitivity(sens)
-    assert "p-value cut is doing essentially all" in txt
-    assert "AREA-based classification" in txt
+    flat = _flat(txt)
+    assert "p-value cut is doing essentially all" in flat
+    assert "threshold on PISA's p-value" in flat
+    assert "Do NOT call it an area-based classification" in flat
 
 
 def test_verdict_names_the_significant_interface_call_not_contact_presence():

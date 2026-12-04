@@ -96,9 +96,13 @@ def test_binary_cocrystal_is_a_gold_standard_artefact_not_a_miss(n_ent):
     assert str(n_ent) in detail
 
 
+# Each miss is attributed to the first pipeline stage that rejects it, Step 1
+# first (v1.1.1), so the tests below say that the structure passed Step 1.
+
+
 def test_weight_window_miss():
     cls, detail = gs.classify_miss(
-        "1abc", in_final=False,
+        "1abc", in_final=False, in_step1=True,
         diagnosis={"exists": True, "n_protein_entities": 2,
                    "has_interacting_ligand": True,
                    "ligand_weights": [60.0, 98.0]})
@@ -108,7 +112,7 @@ def test_weight_window_miss():
 
 def test_no_bridging_instance_is_the_by_design_exclusion():
     cls, detail = gs.classify_miss(
-        "1abc", in_final=False,
+        "1abc", in_final=False, in_step1=True,
         diagnosis={"exists": True, "n_protein_entities": 2,
                    "has_interacting_ligand": True,
                    "has_bridging_instance": False})
@@ -117,20 +121,26 @@ def test_no_bridging_instance_is_the_by_design_exclusion():
 
 
 def test_mutual_ppi_miss():
+    """Only a build that applied the mutual-PPI requirement (v1.1 scope) can
+    lose a structure to it, and the verdict reads the per-pair test, never the
+    pooled `mutual_ppi` approximation."""
     cls, _ = gs.classify_miss(
-        "1abc", in_final=False,
+        "1abc", in_final=False, in_step1=True, require_mutual_ppi=True,
         diagnosis={"exists": True, "n_protein_entities": 2,
                    "has_interacting_ligand": True,
-                   "has_bridging_instance": True, "mutual_ppi": False})
+                   "has_bridging_instance": True, "mutual_ppi_pairwise": False})
     assert cls == "failed_mutual_ppi"
 
 
 def test_unexplained_is_the_last_resort():
     cls, _ = gs.classify_miss(
-        "1abc", in_final=False, in_structural_baseline=True,
+        "1abc", in_final=False, in_step1=True,
         diagnosis={"exists": True, "n_protein_entities": 2,
                    "has_interacting_ligand": True,
-                   "has_bridging_instance": True, "mutual_ppi": True})
+                   "shared_ligand_entity": True,
+                   "has_weight_qualifying_pair": True,
+                   "mutual_ppi_pairwise": True,
+                   "has_bridging_instance": True})
     assert cls == "unexplained"
 
 
