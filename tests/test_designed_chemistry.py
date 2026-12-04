@@ -253,7 +253,8 @@ def test_rule_json_is_serialisable_and_self_documenting(tmp_path):
     assert loaded["substructure_term_applied"] is True
     assert loaded["rdkit_available"] is True
     names = {r["name"] for r in loaded["substructure_rules"]}
-    assert names == {"prenyl", "polyene", "glycan", "polyether", "acyl_lipid", "metal_cluster", "tetrapyrrole"}
+    assert names == {"prenyl", "polyene", "glycan", "polyether", "acyl_lipid", "glycerolipid", "detergent",
+                     "metal_cluster", "tetrapyrrole"}
     # Every rule carries its rationale, so a caption can quote it.
     assert all(r["rationale"] for r in loaded["substructure_rules"])
 
@@ -356,7 +357,7 @@ def test_a_vhl_ligand_and_a_pentapeptide_are_not_peptides():
 @rdkit_only
 def test_the_detergent_is_excluded_not_labelled():
     frame, _ = dc.apply_scope_rule(["DR6"], {"DR6": "unclassified"}, {"DR6": 1}, {"DR6": TRITON})
-    assert frame.at["DR6", "exclusion_reason"] == "substructure:polyether"
+    assert frame.at["DR6", "exclusion_reason"] == "substructure:polyether;detergent"
     assert not bool(frame.at["DR6", "is_peptide"])
 
 
@@ -465,7 +466,8 @@ def test_acyl_lipids_are_excluded_and_single_chains_are_not():
     diacyl = "CCCCCCCCCCCCCCCC(=O)OCC(COP(=O)([O-])OCC[N+](C)(C)C)OC(=O)CCCCCCCCCCCCCCC"
     assert "acyl_lipid" in dc.classify_substructure(diacyl).terms
     lyso = "CCCCCCCCCCCCCCCC(=O)OC[C@H](O)COP(=O)([O-])OCC[N+](C)(C)C"
-    assert not dc.classify_substructure(lyso).matched              # one chain
+    # one tail, so not acyl_lipid - but an acylated glycerol, so excluded since v1.2.1
+    assert dc.classify_substructure(lyso).terms == ("glycerolipid",)
     c8_linker = "O=C(Cc1ccccc1)NCCCCCCCCNC(=O)c1ccccc1"            # a PROTAC-length alkyl linker
     assert not dc.classify_substructure(c8_linker).matched
 
@@ -620,3 +622,324 @@ def test_amides_outside_a_ring_do_not_count_toward_the_ring_criterion():
     assert dc.ring_amide_label(None) is None
     frame, _ = dc.apply_scope_rule(["BAL"], None, {"BAL": 1}, {"BAL": chain})
     assert not bool(frame.at["BAL", "is_peptide"])
+
+
+
+# ---- v1.2.1 (2026-11-25): detergents and phospholipids inside the designed scope ----------
+# On the 2026-11-18 build the designed-scope compounds carrying both MoA labels were led by
+# two maltoside detergents (UMQ, LMN) and three phospholipids (EPH, T7X, 9PE). The SMILES of
+# the CCD-coded entries below are the wwPDB CCD descriptors, checked against the CCD formula.
+
+_M1 = "C1OC(CO)C(OC2OC(CO)C(O)C(O)C2O)C(O)C1O"
+_M2 = "C3OC(CO)C(OC4OC(CO)C(O)C(O)C4O)C(O)C3O"
+DETERGENTS_AND_LIPIDS = {
+    "UMQ": ("CCCCCCCCCCCOC1OC(CO)C(OC2OC(CO)C(O)C(O)C2O)C(O)C1O", "detergent"),
+    "LMN": ("CCCCCCCCCCC(CCCCCCCCCC)(CO" + _M1 + ")CO" + _M2, "acyl_lipid"),
+    "EPH": ("CCCC=CCC=CCCCCCCCC(=O)OC(COC(=O)CCCCCCC=CCCC=CCCC=CC)COP(O)(=O)OCCN", "glycerolipid"),
+    "T7X": ("CCCCCCCCCCCCCCCCCC(=O)OCC(COP(O)(=O)OC1C(O)C(O)C(O)C(O)C1O)OC(=O)CCCC=CCC=CCC=CCC=CCCCCC",
+            "glycerolipid"),
+    "9PE": ("CCCCCCCCCCCCCCCCCC(=O)OC(COC(=O)CCCCCC)COP(O)(=O)OCCN", "glycerolipid"),
+    "BOG": ("O(CCCCCCCC)C1OC(C(O)C(O)C1O)CO", "detergent"),
+    "BNG": ("O(CCCCCCCCC)C1OC(C(O)C(O)C1O)CO", "detergent"),
+    "HTG": ("S(CCCCCCC)C1OC(C(O)C(O)C1O)CO", "detergent"),
+    "SOG": ("S(CCCCCCCC)C1OC(C(O)C(O)C1O)CO", "detergent"),
+    "DMU": ("O(CCCCCCCCCC)C2OC(C(OC1OC(CO)C(O)C(O)C1O)C(O)C2O)CO", "detergent"),
+    "LMT": ("O(CCCCCCCCCCCC)C2OC(C(OC1OC(CO)C(O)C(O)C1O)C(O)C2O)CO", "detergent"),
+    "CM5": ("O(CCCCCC1CCCCC1)C3OC(C(OC2OC(CO)C(O)C(O)C2O)C(O)C3O)CO", "detergent"),
+    "MA4": ("O(CCCCCCC1CCCCC1)C3OC(C(OC2OC(CO)C(O)C(O)C2O)C(O)C3O)CO", "detergent"),
+    "LDA": ("CCCCCCCCCCCC[N+](C)(C)[O-]", "detergent"),
+    "SDS": ("O=S(=O)(OCCCCCCCCCCCC)O", "detergent"),
+    "C8E": ("CCCCCCCCOCCOCCOCCOCCO", "detergent"),
+    "TRT": ("O(c1ccc(cc1)C(C)(C)CC(C)(C)C)CCOCCOCCOC", "detergent"),
+    # built from their names, no CCD code checked
+    "Fos-choline-12": ("CCCCCCCCCCCCOP(=O)([O-])OCC[N+](C)(C)C", "detergent"),
+    "C12E8": ("CCCCCCCCCCCCO" + "CCO" * 8, "detergent"),
+    "MEGA-8": ("CCCCCCCC(=O)N(C)CC(O)C(O)C(O)C(O)CO", "detergent"),
+    "SB3-12": ("CCCCCCCCCCCC[N+](C)(C)CCCS(=O)(=O)[O-]", "detergent"),
+    "monoolein": ("CCCCCCCCC=CCCCCCCCC(=O)OCC(O)CO", "glycerolipid"),
+    "POPC": ("CCCCCCCCCCCCCCCC(=O)OCC(COP(=O)([O-])OCC[N+](C)(C)C)OC(=O)CCCCCCCC=CCCCCCCCC", "glycerolipid"),
+}
+
+
+@rdkit_only
+@pytest.mark.parametrize("ccd", list(DETERGENTS_AND_LIPIDS))
+def test_detergents_and_phospholipids_are_excluded_by_structure(ccd):
+    smiles, family = DETERGENTS_AND_LIPIDS[ccd]
+    v = dc.classify_substructure(smiles)
+    assert v.matched and family in v.terms, (ccd, v.terms)
+
+
+STAY_IN_SCOPE = {
+    "decylubiquinone (DCQ): one tail, no surfactant head": "CCCCCCCCCCC1=C(C)C(=O)C(OC)=C(OC)C1=O",
+    "PROTAC with a C10 alkyl linker": "O=C1CCC(N2C(=O)c3ccc(NCCCCCCCCCCNC(=O)c4ccccc4)cc3C2=O)C(=O)N1",
+    "PROTAC with a PEG4 linker": "O=C1CCC(N2C(=O)c3ccc(NCCOCCOCCOCCNC(=O)c4ccccc4)cc3C2=O)C(=O)N1",
+    "a hexyl amide beyond a PEG linker": "CCCCCCNC(=O)COCCOCCOc1ccc2c(c1)C(=O)N(C1CCC(=O)NC1=O)C2=O",
+    "glycerol-3-phosphate": "OCC(O)COP(=O)(O)O",
+    "octyl gallate: an aryl ester is no surfactant head": "CCCCCCCCOC(=O)c1cc(O)c(O)c(O)c1",
+    "butyl glucoside: tail too short": "CCCCOC1OC(CO)C(O)C(O)C1O",
+    "choline": "C[N+](C)(C)CCO",
+}
+
+
+@rdkit_only
+@pytest.mark.parametrize("label", list(STAY_IN_SCOPE))
+def test_one_tail_without_a_head_and_linkers_stay_in_scope(label):
+    v = dc.classify_substructure(STAY_IN_SCOPE[label])
+    assert not v.matched, (label, v.terms)
+
+
+@rdkit_only
+def test_a_double_bond_does_not_cut_a_tail_and_a_branch_does_not_merge_two():
+    oleoyl_pair = "CCCCCCCCC=CCCCCCCCC(=O)OCC(O)COC(=O)CCCCCCCC=CCCCCCCCC"   # 1,3-diolein
+    assert dc._acyl_chain_score(dc.Chem.MolFromSmiles(oleoyl_pair)) == 2
+    didecyl = "CCCCCCCCCCC(CCCCCCCCCC)(CO)CO"                                 # the LMNG core
+    assert dc._acyl_chain_score(dc.Chem.MolFromSmiles(didecyl)) == 2
+
+
+@rdkit_only
+def test_an_iso_branched_tail_counts_once_and_an_internal_linker_not_at_all():
+    iso = "CC(C)CCCCCCCCCCCCC(=O)O"                                         # isopalmitic acid
+    assert dc._acyl_chain_score(dc.Chem.MolFromSmiles(iso)) == 1
+    linker = "c1ccccc1NCCCCCCCCCCCCNc1ccccc1"                               # C12 linker, no free end
+    # an internal chain counts once, as in v1.2.0 - one is never enough to exclude
+    assert dc._acyl_chain_score(dc.Chem.MolFromSmiles(linker)) == 1
+    assert not dc.classify_substructure(linker).matched
+
+
+@rdkit_only
+def test_the_detergent_tail_must_be_a_pure_hydrocarbon():
+    # the same maltoside head on a tail that reaches a second heteroatom is not a detergent
+    assert dc.classify_substructure("O(CCCCCCCCN)C1OC(CO)C(O)C(O)C1O").terms == ()
+    # an aromatic tail is not a detergent tail either (the Triton pattern is separate)
+    assert dc.classify_substructure("O(CCCCCCc1ccccc1)C1OC(CO)C(O)C(O)C1O").terms == ()
+
+
+CHAPS = "[O-]S(=O)(=O)CCC[N+](C)(C)CCCNC(=O)CCC(C3CCC2C1C(O)CC4CC(O)CCC4(C)C1CC(O)C23C)C"
+
+
+@rdkit_only
+def test_steroidal_detergents_escape_the_structure_and_are_caught_by_the_list():
+    assert not dc.classify_substructure(CHAPS).matched
+    frame, rule = dc.apply_scope_rule(["CPS", "ZZZ"], {"CPS": "unclassified", "ZZZ": "unclassified"},
+                                      {"CPS": 5, "ZZZ": 5}, {"CPS": CHAPS, "ZZZ": "O=C1CCC(N2C(=O)c3ccccc3C2=O)C(=O)N1"})
+    assert frame.at["CPS", "exclusion_reason"] == "list:detergent"
+    assert not frame.at["CPS", "is_designed_chemistry"] and frame.at["ZZZ", "is_designed_chemistry"]
+    assert rule["list_term_applied"] and rule["n_excluded_by_list_only"] == 1
+    assert "CPS" in rule["named_detergents"] and "named steroidal detergent" in rule["rule"]
+
+
+def test_the_named_list_works_without_rdkit_or_smiles_and_can_be_switched_off():
+    frame, rule = dc.apply_scope_rule(["DXC"], {"DXC": "unclassified"}, {"DXC": 5}, smiles=None)
+    assert frame.at["DXC", "excluded_by_list"] and not frame.at["DXC", "is_designed_chemistry"]
+    frame, rule = dc.apply_scope_rule(["DXC"], {"DXC": "unclassified"}, {"DXC": 5}, smiles=None,
+                                      named_detergents=None)
+    assert frame.at["DXC", "is_designed_chemistry"] and not rule["list_term_applied"]
+    assert "named steroidal detergent" not in rule["rule"]
+
+
+def test_every_named_detergent_is_a_ccd_code():
+    assert all(len(c) == 3 and c.isalnum() and c.isupper() for c in dc.NAMED_DETERGENTS)
+
+
+
+# The audit of 2026-11-25: every compound the v1.2.1 rule excludes that v1.2.0 kept was read by
+# name (78, all lipids, detergents or alkanes), and the two compounds an earlier draft of the
+# rule let back in were put out again. SMILES from the build's compound_summary (wwPDB CCD).
+AUDIT_2026_11_25 = {
+    # an annonaceous acetogenin: one free decyl tail and a C12 alkylene inside - v1.2.0 excluded it
+    "88I": ('CCCCCCCCCC[C@H]([C@H]1CC[C@@H](O1)[C@H]2CC[C@@H](O2)[C@@H](CCCCCCCCCCCC[C@H]3C[C@@H](OC3=O)C)O)O', True),
+    # an alpha-galactosylceramide analogue whose acyl chain ends in an aryl ring
+    "7DW": ('CCCCCCCCCCCCCC[C@H]([C@H]([C@H](CO[C@@H]1[C@@H]([C@H]([C@H]([C@H](O1)CO)O)O)O)NC(=O)CCCCCCCCCCc2ccc(cc2)F)O)O', True),
+    # an alpha-galactosylceramide analogue with an unsaturated acyl chain (newly excluded)
+    "DB3": ('CCCCCCCCCCCCCC[C@H]([C@H]([C@H](CO[C@@H]1[C@@H]([C@H]([C@H]([C@H](O1)CO)O)O)O)NC(=O)CCCCCCCCC/C=C\\C/C=C/CCCCC)O)O', True),
+    # a 1-O-tetradecyl ADP-ribose: a nucleotide analogue, not a detergent
+    "YDD": ('CCCCCCCCCCCCCCO[C@@H]1[C@@H]([C@@H]([C@H](O1)COP(=O)(O)OP(=O)(O)OC[C@@H]2[C@H]([C@H]([C@@H](O2)n3cnc4c3ncnc4N)O)O)O)O', False),
+}
+
+
+@rdkit_only
+@pytest.mark.parametrize("ccd", list(AUDIT_2026_11_25))
+def test_the_audit_of_the_2026_11_25_build(ccd):
+    smiles, excluded = AUDIT_2026_11_25[ccd]
+    assert dc.classify_substructure(smiles).matched is excluded, (ccd, dc.classify_substructure(smiles).terms)
+
+
+# ---------------------------------------------------------------------------
+# Step 5.6b: steroid hormones are not lipids
+# ---------------------------------------------------------------------------
+
+_STEROIDS = "Steroids and steroid derivatives"
+
+
+@pytest.mark.parametrize("subclass", [
+    "Androstane steroids",      # testosterone (TES), 5beta-androstanedione (ANO)
+    "Estrane steroids",         # estradiol (EST)
+    "Pregnane steroids",        # progesterone, allopregnanolone (Y4B), pregnenolone sulfate (A8W)
+    "androstane steroids",      # case-insensitive
+    "  Estrane steroids ",      # whitespace
+])
+def test_steroid_hormone_skeletons_are_hormones(subclass):
+    assert dc.is_steroid_hormone(_STEROIDS, subclass)
+
+
+@pytest.mark.parametrize("subclass", [
+    "Cholestane steroids",                     # cholesterol, cholesteryl hemisuccinate
+    "Ergostane steroids",                      # ergosterol
+    "Stigmastanes and derivatives",            # plant sterols
+    "Bile acids, alcohols and derivatives",    # cholate, deoxycholate: detergent-like
+    "Steroidal glycosides",                    # digitonin, digitoxin
+    "Steroid lactones",
+    None,
+    "",
+])
+def test_sterols_bile_acids_and_glycosides_stay_lipids(subclass):
+    assert not dc.is_steroid_hormone(_STEROIDS, subclass)
+
+
+@pytest.mark.parametrize("cf_class", ["Fatty Acyls", "Prenol lipids", None, ""])
+def test_hormone_subclass_needs_the_steroid_class(cf_class):
+    assert not dc.is_steroid_hormone(cf_class, "Androstane steroids")
+
+
+def test_skeletons_are_the_three_hormone_families():
+    assert set(dc.STEROID_HORMONE_SKELETONS) == {"androstane", "estrane", "pregnane"}
+
+
+# ---------------------------------------------------------------------------
+# 2026-11-27: three refinements so that real drugs are not lost to the scope rule
+# ---------------------------------------------------------------------------
+# CCD SMILES as deposited (wwPDB CCD via PDBe compound_summary, 2026-11-18 build).
+
+_SMI_2027 = {
+    'F9R': 'C[C@@H]1[C@H]([C@H](C[C@@H](O1)O[C@@H]2[C@H](O[C@H](C[C@@H]2O)O[C@@H]3[C@H](O[C@H](C[C@@H]3O)O[C@H]4CC[C@]5([C@@H](C4)CC[C@@H]6[C@@H]5CC[C@]7([C@@]6(CC[C@@H]7C8=CC(=O)OC8)O)C)C)C)C)O)O',
+    'WJR': 'CCCCCCCCCCCC(=O)O[C@@H](CCCCCCCCC)CC(=O)O[C@@H]1[C@H]([C@@H](O[C@@H]([C@H]1OP(=O)(O)O)CO[C@@]2(C[C@H]([C@H]([C@H](O2)[C@@H](CO)O)O[C@@]3(C[C@H]([C@H]([C@H](O3)[C@@H](CO)O)O)O[C@H]4[C@@H]([C@H]([C@@H]([C@H](O4)C(=O)O)O)O)NC(=O)C)C(=O)O)O[C@@]5(C[C@H]([C@H]([C@H](O5)[C@@H](CO)O)O)O)C(=O)O)C(=O)O)OC[C@@H]6[C@H]([C@@H]([C@H]([C@H](O6)OP(=O)(O)O)NC(=O)C[C@@H](CCCCCCCC)OC(=O)CCCCCC)OC(=O)C[C@@H](CCCCC)O)O)NC(=O)C[C@H](CCCCCCC)OC(=O)C[C@@H](CCCCCCC)O',
+    '6O1': 'Cc1cc(cc(c1C(=O)O[C@@H]2CO[C@]3([C@H]4[C@H]2OCO4)O[C@H]5CO[C@H]([C@@H]([C@@H]5O3)O)O[C@H]6[C@H]([C@H]([C@@H]([C@H](O6)COC)O[C@H]7[C@@H]([C@H]([C@H]([C@H](O7)C)OC)O[C@H]8[C@H]([C@@]9([C@@H]([C@H](O8)C)O[C@@]1(O9)C[C@H]([C@@H]([C@H](O1)C)O[C@H]1C[C@H]([C@@H]([C@H](O1)C)OC(=O)c1c(c(c(c(c1OC)Cl)O)Cl)C)O[C@@H]1C[C@@](C(C(O1)C)OC)(C)[N+](=O)[O-])O)C)O)O)O)OC)O)O',
+    'AJP': 'C[C@@H]1CC[C@@]2([C@H]([C@H]3[C@@H](O2)[C@H]([C@@H]4[C@@]3(CC[C@H]5[C@H]4CC[C@@H]6[C@@]5(C[C@H]([C@@H](C6)O[C@H]7[C@@H]([C@H]([C@H]([C@H](O7)CO)O[C@H]8[C@@H]([C@H]([C@@H]([C@H](O8)CO)O)O[C@H]9[C@@H]([C@H]([C@@H](CO9)O)O)O)O[C@H]2[C@@H]([C@H]([C@H]([C@H](O2)CO)O)O[C@H]2[C@@H]([C@H]([C@@H]([C@H](O2)CO)O)O)O)O)O)O)O)C)C)O)C)OC1',
+    'CBO': 'CC1([C@@H]2CC[C@@]3([C@@H]([C@]2(CC[C@@H]1OC(=O)CCC(=O)O)C)C(=O)C=C4[C@]3(CC[C@@]5([C@H]4C[C@@](CC5)(C)C(=O)O)C)C)C)C',
+    'CX7': 'C[C@@H]1[C@@H]\\2CC[C@@](/C2=C/[C@]3(CCC(=C3[C@H]([C@@H]1O)O)C(C)C)C)(COC)O',
+    'MTX': 'CN(Cc1cnc2c(n1)c(nc(n2)N)N)c3ccc(cc3)C(=O)N[C@@H](CCC(=O)O)C(=O)O',
+    'PNP3': 'OC[C@H]1O[C@H](O[C@H]2[C@H](O)[C@@H](O)[C@H](O[C@H]3[C@H](O)[C@@H](O)[C@H](Oc4ccc(cc4)[N+](=O)[O-])O[C@@H]3CO)O[C@@H]2CO)[C@H](O)[C@@H](O)[C@@H]1O',
+}
+
+
+needs_rdkit = pytest.mark.skipif(not dc.HAVE_RDKIT, reason="RDKit not installed")
+
+
+# ── 1. Frequency exemption: named approved drugs ─────────────────────────────
+
+def test_frequency_exempt_drugs_are_the_three_reviewed():
+    assert set(dc.FREQUENCY_EXEMPT_DRUGS) == {"MTX", "CFF", "PAR"}
+
+
+def test_exempt_drug_above_threshold_is_in_scope():
+    v, rule = dc.apply_scope_rule(["MTX", "ATP"], frequency={"MTX": 90, "ATP": 3874})
+    assert v.at["MTX", "is_designed_chemistry"] and v.at["MTX", "frequency_exempted"]
+    assert not v.at["MTX", "excluded_by_frequency"]
+    assert not v.at["ATP", "is_designed_chemistry"] and not v.at["ATP", "frequency_exempted"]
+    assert rule["n_frequency_exempted"] == 1 and "named approved drug" in rule["rule"]
+
+
+def test_exemption_is_for_the_frequency_term_only():
+    # a class, substructure or list verdict still excludes an exempt code
+    v, _ = dc.apply_scope_rule(["MTX"], ligand_class={"MTX": "cofactor"}, frequency={"MTX": 90})
+    assert not v.at["MTX", "is_designed_chemistry"] and v.at["MTX", "exclusion_reason"] == "class:cofactor"
+
+
+def test_exempt_drug_below_threshold_is_not_flagged():
+    v, _ = dc.apply_scope_rule(["MTX"], frequency={"MTX": 12})
+    assert v.at["MTX", "is_designed_chemistry"] and not v.at["MTX", "frequency_exempted"]
+
+
+def test_exemption_can_be_disabled():
+    v, rule = dc.apply_scope_rule(["MTX"], frequency={"MTX": 90}, frequency_exempt=None)
+    assert not v.at["MTX", "is_designed_chemistry"] and not rule["frequency_exemption_applied"]
+
+
+# ── 2. Glycan family: glycosides of a drug-sized aglycone are not glycans ────
+
+@needs_rdkit
+def test_digitoxin_is_a_glycoside_not_a_glycan():
+    v = dc.classify_substructure(_SMI_2027["F9R"])
+    assert v.counts["glycan"] >= 3                       # three digitoxoses joined
+    assert "glycan" not in v.terms and v.glycoside_spared and not v.matched
+
+
+@needs_rdkit
+@pytest.mark.parametrize("code", ["WJR", "6O1", "PNP3"])
+def test_glycans_without_a_drug_sized_ring_aglycone_stay_excluded(code):
+    # lipid A-Kdo: the non-sugar part is acyl chains, no ring; evernimicin: aromatic ester of 14
+    # heavy atoms; 4-nitrophenyl maltotrioside: a 9-atom chromogenic tag
+    v = dc.classify_substructure(_SMI_2027[code])
+    assert "glycan" in v.terms and not v.glycoside_spared
+
+
+@needs_rdkit
+def test_digitonin_is_kept_by_the_glycan_family_and_caught_by_the_list():
+    v = dc.classify_substructure(_SMI_2027["AJP"])
+    assert v.glycoside_spared and "glycan" not in v.terms
+    assert "AJP" in dc.NAMED_DETERGENTS
+    verdict, _ = dc.apply_scope_rule(["AJP"], smiles={"AJP": _SMI_2027["AJP"]})
+    assert not verdict.at["AJP", "is_designed_chemistry"]
+    assert verdict.at["AJP", "excluded_by_list"] and verdict.at["AJP", "glycoside_spared"]
+
+
+@needs_rdkit
+def test_digitoxin_in_scope_through_the_full_rule():
+    v, rule = dc.apply_scope_rule(["F9R"], ligand_class={"F9R": "unclassified"},
+                                  frequency={"F9R": 1}, smiles={"F9R": _SMI_2027["F9R"]})
+    assert v.at["F9R", "is_designed_chemistry"] and rule["n_glycoside_spared"] == 1
+
+
+def test_glycoside_threshold_has_margins():
+    # tags reach 13 heavy atoms, the smallest drug aglycone in the build has 26
+    assert 13 < dc.GLYCOSIDE_MIN_AGLYCONE < 26
+
+
+# ── 3. Cyclic terpenoids are not lipids (Step 5.6b) ──────────────────────────
+
+_PRENOL = "Prenol lipids"
+
+
+@pytest.mark.parametrize("subclass", [
+    "Triterpenoids",          # carbenoxolone (CBO)
+    "Diterpenoids",           # cotylenol (CX7), cotylenin A (CW1), fusicoccin
+    "Sesquiterpenoids", "Monoterpenoids", "Sesterterpenoids",
+    "Terpene glycosides", "Terpene lactones", " triterpenoids ",
+])
+def test_ring_bearing_terpenoids_are_carved_out(subclass):
+    assert dc.is_cyclic_terpenoid(_PRENOL, subclass, True)
+
+
+@pytest.mark.parametrize("subclass", [
+    "Tetraterpenoids",                      # carotenoids
+    "Polyterpenoids", "Polyprenols",
+    "Retinoids", "Quinone and hydroquinone lipids", "Isoprenoids", None, "",
+])
+def test_carotenoids_prenols_retinoids_quinones_stay_lipids(subclass):
+    assert not dc.is_cyclic_terpenoid(_PRENOL, subclass, True)
+
+
+@pytest.mark.parametrize("ring", [False, None])
+def test_acyclic_or_unchecked_terpenoids_stay_lipids(ring):
+    # geraniol, farnesol, squalene, prenyl phosphates have no ring; None = not checked
+    assert not dc.is_cyclic_terpenoid(_PRENOL, "Diterpenoids", ring)
+
+
+@pytest.mark.parametrize("cf_class", ["Steroids and steroid derivatives", "Fatty Acyls", None])
+def test_terpenoid_carve_out_needs_the_prenol_class(cf_class):
+    assert not dc.is_cyclic_terpenoid(cf_class, "Triterpenoids", True)
+
+
+@needs_rdkit
+def test_has_ring():
+    assert dc.has_ring(_SMI_2027["CBO"]) is True
+    assert dc.has_ring(_SMI_2027["CX7"]) is True
+    assert dc.has_ring("CC(C)=CCOP(=O)(O)OP(=O)(O)O") is False     # dimethylallyl diphosphate
+    assert dc.has_ring(None) is None and dc.has_ring("not smiles") is None
+
+
+@needs_rdkit
+def test_carved_out_terpenoids_are_not_caught_by_a_family():
+    # once the class label no longer excludes them, nothing else should
+    for code in ("CBO", "CX7"):
+        assert not dc.classify_substructure(_SMI_2027[code]).matched, code

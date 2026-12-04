@@ -16,16 +16,28 @@ Applied **once**, by pipeline Step 5.6d, which writes
 (`small_molecule_compound_analysis`, `dataset_analysis`) read the verdict
 rather than re-deriving it, so they cannot disagree (assumptions.md §24).
 
-THE RULE: a union of three exclusions
--------------------------------------
+THE RULE: a union of four exclusions
+------------------------------------
 A compound is **excluded** if ANY of these holds:
 
   1. `ligand_class` in (cofactor, lipid, saccharide)      [Step 5.6b]
   2. `frequency_in_pdb` > 60                              [Step 5.1]
-  3. a prenyl / polyene / tetrapyrrole / glycan / polyether substructure
-                                                         [this module]
+  3. a prenyl / polyene / glycan / polyether / acyl_lipid / glycerolipid / detergent /
+     metal_cluster / tetrapyrrole substructure            [this module]
+  4. the CCD code is in `NAMED_DETERGENTS` or `NAMED_LIPIDS`  [this module, two lists]
 
-Equivalently, in scope = none of the three fires.
+Equivalently, in scope = none of the four fires. `NAMED_LIPIDS` (2026-12-03) holds lipids that
+hand adjudication of the precision sample identified and that no structural term can catch
+without catching drugs (assumptions.md §45). Three refinements keep real drugs in scope
+(2026-11-27, assumptions.md §40):
+
+  * term 1: steroid hormones (`is_steroid_hormone`) and ring-bearing terpenoids
+    (`is_cyclic_terpenoid`) are not labelled lipids by Step 5.6b, although ClassyFire files both
+    under the lipid superclass;
+  * term 2: the approved drugs in `FREQUENCY_EXEMPT_DRUGS` (methotrexate, caffeine, paromomycin)
+    are exempt from the frequency term, and from that term only;
+  * term 3: an oligosaccharide on a ring-bearing aglycone of at least `GLYCOSIDE_MIN_AGLYCONE`
+    (20) heavy atoms is a glycoside, not a glycan (digitoxin).
 
 WHY THE THIRD TERM EXISTS
 -------------------------
@@ -105,6 +117,39 @@ cut-off low enough to take them would take a VHL-based degrader too. Combine the
 (`macrocycle_ligand` with `n_peptide_bonds`) to select a series. A macrocycle is never removed
 from a modality subset. Without RDKit or a SMILES the label is None, never False.
 
+DETERGENTS AND GLYCEROLIPIDS (v1.2.1, 2026-11-25)
+-------------------------------------------------
+On the 2026-11-18 build the designed-scope compounds carrying both mode-of-action labels were led by
+maltoside detergents (UMQ, LMN) and phospholipids (EPH, T7X, 9PE). Three gaps let them in, and are closed:
+
+* **acyl_lipid** now measures each tail from its free methyl end, double bonds included (`_acyl_chain_score`).
+  The earlier count of connected sp3 groups cut an oleoyl tail into 7 + 8 and merged the two tails on LMNG's
+  neopentyl carbon into one, so no unsaturated phospholipid and no LMNG reached two.
+* **glycerolipid**: an acylated or alkylated glycerol (one tail of eight or more carbons is enough), which
+  takes lysophospholipids, monoolein and phospholipids whose second tail is short in the CCD (9PE).
+* **detergent**: a surfactant head with a pure hydrocarbon tail of seven or more carbons (`_detergent_score`).
+* **NAMED_DETERGENTS**: steroidal detergents, which have no hydrocarbon tail for the structure to find, by code.
+
+KEEPING REAL DRUGS IN SCOPE (2026-11-27)
+---------------------------------------
+Each rule above was read against the drugs it excluded on the 2026-11-18 build, and three were
+narrowed where a drug was lost and nothing else would be gained by the exclusion:
+
+* **Lipid label (term 1, Step 5.6b).** ClassyFire's lipid superclass holds every steroid and every
+  terpenoid. Androstane, estrane and pregnane steroids (testosterone, estradiol, progesterone,
+  corticosteroids) and ring-bearing terpenoids (carbenoxolone; the 14-3-3 glues cotylenin A and
+  cotylenol) are labelled "other (classified)" instead. Sterols, bile acids, steroidal glycosides,
+  carotenoids, acyclic isoprenoids, retinoids and quinone lipids stay lipids.
+* **Frequency (term 2).** `FREQUENCY_EXEMPT_DRUGS` names the approved drugs above the threshold.
+  It is a reviewed list, not a rule, because every rule tried (a DrugCentral link, a higher
+  threshold) also readmitted nucleotides, amino acids, buffers or citrate.
+* **Glycan family (term 3).** Sugars on a drug-sized, ring-bearing aglycone no longer count as a
+  glycan: digitoxin is kept; lipid A, glycolipids and tagged glycan substrates are not.
+  Digitonin, which the glycan family used to catch, is now on `NAMED_DETERGENTS`.
+
+The verdict frame records each one: `frequency_exempted`, `glycoside_spared`; the class labels
+carry `is_steroid_hormone` and `is_cyclic_terpenoid` in `compound_ligand_class`.
+
 RDKIT
 -----
 Term 3 needs RDKit.  When RDKit is unavailable the module degrades
@@ -136,6 +181,15 @@ except ImportError:                       # pragma: no cover
 __all__ = [
     "HAVE_RDKIT",
     "NON_DESIGNED_CLASSES",
+    "STEROID_CLASS",
+    "STEROID_HORMONE_SKELETONS",
+    "is_steroid_hormone",
+    "PRENOL_CLASS",
+    "is_cyclic_terpenoid",
+    "has_ring",
+    "FREQUENCY_EXEMPT_DRUGS",
+    "NAMED_LIPIDS",
+    "GLYCOSIDE_MIN_AGLYCONE",
     "FREQUENCY_THRESHOLD",
     "SUBSTRUCTURE_RULES",
     "SubstructureVerdict",
@@ -165,6 +219,122 @@ HAVE_RDKIT = _HAVE_RDKIT
 NON_DESIGNED_CLASSES = ("cofactor", "lipid", "saccharide")
 FREQUENCY_THRESHOLD = 60
 
+#: Term 4: detergents excluded by CCD code, because no structural test here can tell them
+#: from designed chemistry. Each is steroidal: the tail is a sterol or bile-acid skeleton with
+#: hydroxyls, not a hydrocarbon, so the `detergent` family cannot see it, and a steroid core
+#: by itself is no reason to exclude (it would take steroid-based glues and hormones with it).
+#: Every code and name was checked against the wwPDB Chemical Component Dictionary
+#: (2026-11-25). Detergents with a hydrocarbon tail need no entry: the `detergent`,
+#: `acyl_lipid`, `polyether` and `glycan` families catch them by structure. Digitonin (AJP) was
+#: caught by its pentasaccharide until the glycan family stopped counting glycosides of a
+#: drug-sized aglycone (2026-11-27); its aglycone is a spirostan steroid, so it is listed here.
+#: Add a code here only after checking that no family catches it.
+NAMED_DETERGENTS: dict[str, str] = {
+    "CPS": "CHAPS, 3-[(3-cholamidopropyl)dimethylammonio]-1-propanesulfonate",
+    "CHD": "cholic acid (sodium cholate)",
+    "DXC": "deoxycholic acid (sodium deoxycholate)",
+    "I7Y": "glyco-diosgenin (GDN) fragment: a spirostenyl ether maltoside",
+    "AJP": "digitonin: a steroidal saponin (spirostan pentaglycoside) detergent",
+}
+
+
+#: Term 4, second list (2026-12-03): lipids that bind at the periphery of membrane complexes,
+#: identified in the hand adjudication of the precision sample, that no other term catches and
+#: that no structural rule can catch without losing drugs. A1JAX is filed by ClassyFire as a
+#: triterpenoid, so the ring-bearing-terpenoid exception of Step 5.6b keeps it out of the lipid
+#: class (which keeps carbenoxolone and cotylenin A in scope); HXG has two hexanoyl tails, below
+#: the 8-carbon tail of the glycerolipid family, and lowering that threshold would reach
+#: compounds nobody has reviewed. Unlike NAMED_DETERGENTS, a compound on this list is an
+#: endogenous lipid, not an additive, for proximity_layers. Add a code only after checking it by
+#: hand against its CCD entry and its structures (assumptions.md §45).
+NAMED_LIPIDS: dict[str, str] = {
+    "A1JAX": "steroidal lipid (ClassyFire: triterpenoid) binding at the periphery of a membrane "
+             "complex (9qqs; adjudicated 2026-12-03)",
+    "HXG": "1,2-dihexanoyl-sn-glycero-3-phosphocholine: a short-chain phosphatidylcholine "
+           "(8oyi; adjudicated 2026-12-03)",
+}
+
+
+#: Term 2 exemption: approved drugs that the frequency term alone would exclude. Each is exempt
+#: from term 2 ONLY; terms 1, 3 and 4 still apply to it. The list is the result of reading, by
+#: name, every compound that the frequency term excludes and no other term does (103 on the
+#: 2026-11-18 tables): everything else between a frequency of 60 and 300 is a nucleotide, a buffer,
+#: a PEG oligomer, an amino acid, a metal ion or a small anion, and nothing above 300 is a designed
+#: drug. A rule cannot do this job: a DrugCentral link also covers tyrosine, adenosine, AMP, ATP,
+#: citrate and phytate. Add a code only after checking it the same way (assumptions.md §40a).
+FREQUENCY_EXEMPT_DRUGS: dict[str, str] = {
+    "MTX": "methotrexate: antifolate, approved (frequency_in_pdb 90 on 2026-11-18)",
+    "CFF": "caffeine: adenosine-receptor antagonist, approved (96)",
+    "PAR": "paromomycin: aminoglycoside antibiotic, approved (107)",
+}
+
+
+#: Step 5.6b: ClassyFire subclasses of steroid hormones, which are NOT lipids for this resource.
+#: ClassyFire files every steroid under the superclass "Lipids and lipid-like molecules", and the
+#: BioDolphin lipid rule Step 5.6b follows labels that whole superclass "lipid". That put
+#: testosterone and estradiol in the lipid class, and so outside the designed-chemistry scope,
+#: while progesterone, aldosterone and DHEA sulfate stayed in scope only because ClassyFire had no
+#: answer for them. The three hormone skeletons are carved out: androstane (C19: androgens),
+#: estrane (C18: estrogens, 19-nor progestogens) and pregnane (C21: progestogens, corticosteroids,
+#: neurosteroids). Sterols (cholestane, ergostane, stigmastane), bile acids and steroidal
+#: glycosides are left in the lipid class: membrane sterols and detergent-like bile acids are what
+#: the class term is for, and the steroidal detergents are caught by NAMED_DETERGENTS anyway.
+STEROID_CLASS = "steroids and steroid derivatives"
+STEROID_HORMONE_SKELETONS: tuple[str, ...] = ("androstane", "estrane", "pregnane")
+
+
+def is_steroid_hormone(cf_class: str | None, cf_subclass: str | None) -> bool:
+    """True when ClassyFire's class is "Steroids and steroid derivatives" and its subclass
+    names a steroid-hormone skeleton (androstane, estrane or pregnane steroids).
+
+    Matching is case-insensitive and on the skeleton word, so "Androstane steroids" and
+    "androstane steroids" both match. A missing class or subclass gives False."""
+    if not isinstance(cf_class, str) or not isinstance(cf_subclass, str):
+        return False
+    if cf_class.strip().lower() != STEROID_CLASS:
+        return False
+    sub = cf_subclass.strip().lower()
+    return any(sub.startswith(k) for k in STEROID_HORMONE_SKELETONS)
+
+
+#: Step 5.6b: ClassyFire class of the terpenoids. ClassyFire files cyclic terpenoids, a large
+#: family of natural-product drugs and molecular glues, under the lipid superclass as "Prenol
+#: lipids", so the BioDolphin rule labelled carbenoxolone (a triterpenoid) and cotylenin A and
+#: cotylenol (diterpenoid 14-3-3 glues) "lipid" and the class term excluded them. A ring-bearing
+#: compound with a terpenoid subclass is carved out of the lipid label. Kept as lipids: acyclic
+#: isoprenoids (prenyl phosphates, geraniol, farnesol, squalene), tetraterpenoids (carotenoids),
+#: polyterpenoids and polyprenols, retinoids and quinone lipids (ubiquinone, menaquinone, vitamin
+#: K), whose subclasses do not match. Carotenoids and long prenyl chains are caught by the polyene
+#: and prenyl families anyway, so the carve-out cannot let them back in.
+PRENOL_CLASS = "prenol lipids"
+_TERPENOID_EXCLUDED_PREFIXES = ("tetraterpen", "polyterpen")
+
+
+def is_cyclic_terpenoid(cf_class: str | None, cf_subclass: str | None,
+                        ring: bool | None) -> bool:
+    """True when ClassyFire's class is "Prenol lipids", its subclass is a terpenoid other than a
+    tetra- or polyterpenoid (mono-, sesqui-, di-, sester- or triterpenoids, terpene glycosides,
+    terpene lactones), and the compound has a ring.
+
+    ``ring`` is ``has_ring(smiles)``; None (no RDKit or no SMILES) gives False, so the carve-out
+    is never applied on an unchecked structure."""
+    if ring is not True:
+        return False
+    if not isinstance(cf_class, str) or not isinstance(cf_subclass, str):
+        return False
+    if cf_class.strip().lower() != PRENOL_CLASS:
+        return False
+    sub = cf_subclass.strip().lower()
+    return "terpen" in sub and not sub.startswith(_TERPENOID_EXCLUDED_PREFIXES)
+
+
+def has_ring(smiles: str | None) -> bool | None:
+    """Whether the compound has any ring. None when RDKit is missing or the SMILES does not
+    parse, so a caller can tell "no ring" from "not checked"."""
+    if not _HAVE_RDKIT or not isinstance(smiles, str) or not smiles.strip():
+        return None
+    mol = _mol_from_smiles(smiles)
+    return None if mol is None else mol.GetRingInfo().NumRings() > 0
 
 # ---------------------------------------------------------------------------
 # Term 3: the substructure rules
@@ -220,7 +390,8 @@ SUBSTRUCTURE_RULES: tuple[SubstructureRule, ...] = (
     ),
     SubstructureRule(
         name="glycan",
-        description="oligosaccharide (three or more sugar rings joined through oxygen)",
+        description=("oligosaccharide (three or more sugar rings joined through oxygen), unless it is "
+                     "a glycoside of a ring-bearing aglycone of at least 20 heavy atoms"),
         smarts=(),              # structural test, see _glycan_score
         min_matches=3,
         rationale=(
@@ -231,7 +402,12 @@ SUBSTRUCTURE_RULES: tuple[SubstructureRule, ...] = (
             "largest joined group, and three or more rings excludes the compound. Catches "
             "lipopolysaccharide and glycolipid heads, which are `unclassified` by "
             "ClassyFire and so escape term 1. A single sugar on an aglycone and a "
-            "disaccharide are retained, as a single prenyl unit is."
+            "disaccharide are retained, as a single prenyl unit is. A glycoside is retained too: when the "
+            "largest non-sugar fragment carries a ring and has at least GLYCOSIDE_MIN_AGLYCONE (20) "
+            "heavy atoms, the sugars decorate a drug-sized aglycone (digitoxin's cardenolide has 26) "
+            "rather than form the compound. Lipid A and glycolipids keep their exclusion (their "
+            "non-sugar part is acyl chains, with no ring), as do sugars carrying a chromogenic or "
+            "fluorogenic tag (4-nitrophenyl 9, 4-methylumbelliferyl 13 heavy atoms)."
         ),
     ),
     SubstructureRule(
@@ -248,15 +424,51 @@ SUBSTRUCTURE_RULES: tuple[SubstructureRule, ...] = (
     ),
     SubstructureRule(
         name="acyl_lipid",
-        description="two or more long hydrocarbon chains (at least ten acyclic sp3 carbons each)",
+        description="two or more long hydrocarbon tails (ten or more carbons from a free methyl end)",
         smarts=(),              # structural test, see _acyl_chain_score
         min_matches=2,
         rationale=(
-            "Lipid A analogues, phospholipids and glycolipids carry several fatty-acyl tails "
-            "and are `unclassified` by ClassyFire when they are rare, so terms 1 and 2 miss "
-            "them. A chain is a connected group of at least ten acyclic sp3 carbons bonded "
-            "only to carbons; a PROTAC alkyl linker is one chain and shorter, and a "
-            "detergent or lysophospholipid has one. Two chains exclude."
+            "Lipid A analogues, phospholipids, glycolipids and two-tailed detergents carry "
+            "several hydrocarbon tails and are `unclassified` by ClassyFire when they are rare, "
+            "so terms 1 and 2 miss them. A tail is measured from its free methyl end along "
+            "acyclic carbons bonded only to carbons, double bonds included, to where it is "
+            "attached; ten carbons or more count, and two methyls within three bonds are one "
+            "branched end; a chain with no free end (an internal alkylene) counts once. Two tails "
+            "exclude, so a PROTAC with one alkyl linker is never excluded. (v1.2.0 counted connected sp3 groups instead, so a cis double bond split "
+            "an oleoyl tail below the length and a neopentyl branch merged two tails into one: "
+            "every unsaturated phospholipid and LMNG passed.)"
+        ),
+    ),
+    SubstructureRule(
+        name="glycerolipid",
+        description="glycerol carrying a fatty ester or ether (eight or more carbons)",
+        smarts=(),              # structural test, see _glycerolipid_score
+        min_matches=1,
+        rationale=(
+            "Three acyclic CH2-CH-CH2 carbons, each bonded to an oxygen, with at least one "
+            "oxygen carrying an acyl or alkyl tail of eight or more carbons: the skeleton of "
+            "mono-, di- and triacylglycerols, every glycerophospholipid, lysophospholipids, "
+            "ether lipids and galactolipids. It catches a phospholipid whose second tail is "
+            "short or missing from the deposited CCD (9PE: heptanoyl beside stearoyl), which "
+            "the two-tail test cannot. Designed degraders do not carry an acylated glycerol."
+        ),
+    ),
+    SubstructureRule(
+        name="detergent",
+        description="surfactant head carrying a hydrocarbon tail of seven or more carbons",
+        smarts=(),              # structural test, see _detergent_score
+        min_matches=1,
+        rationale=(
+            "A detergent is one hydrocarbon tail on a polar head, so neither the two-tail nor "
+            "the oligosaccharide test sees it: a maltoside head is two sugars, and a dodecyl "
+            "tail is one. The test looks for the head directly - an alkyl glycoside or "
+            "thioglycoside, a short polyethoxylate, an amine oxide, a quaternary ammonium, a "
+            "sulfate, sulfonate or phosphate ester, an N-acyl glucamide - with a tail of seven "
+            "or more carbons bonded to it that is a pure hydrocarbon (no aromatic carbon, no "
+            "second heteroatom; a terminal cyclohexyl is allowed, for CYMAL). Triton X and its "
+            "fragments are matched by their tert-octylphenyl ether. A carboxylate is not a "
+            "head: fatty acids belong to term 1. A PROTAC linker always reaches a second "
+            "heteroatom and so is never a tail."
         ),
     ),
     SubstructureRule(
@@ -394,31 +606,273 @@ def _tetrapyrrole_score_unlinked(mol) -> int:
     return int(len(_pyrrole_like_rings(mol)) >= 3 and ring_nitrogens >= 4 and mol.GetNumHeavyAtoms() >= 20)
 
 
+def _is_tail_carbon(atom) -> bool:
+    """A carbon that can belong to a hydrocarbon tail: acyclic, not aromatic, and bonded to
+    carbons only. Unlike the v1.2.0 test it may be sp2 or sp, so a C=C inside a fatty-acyl
+    chain (oleoyl, linoleoyl, arachidonoyl) does not cut the chain in two."""
+    return (atom.GetSymbol() == "C" and not atom.IsInRing() and not atom.GetIsAromatic()
+            and all(n.GetSymbol() == "C" for n in atom.GetNeighbors()))
+
+
+#: Minimum carbons from a terminal methyl to where the tail is attached, for `acyl_lipid`.
+ACYL_MIN_TAIL = 10
+#: Terminal methyls closer than this (in bonds) belong to one branched tail end
+#: (iso: 2 bonds apart, anteiso: 3), so a branched fatty-acyl tail counts once.
+_TAIL_END_MERGE_BONDS = 3
+
+
 def _acyl_chain_score(mol) -> int:
-    """Number of long hydrocarbon chains: connected groups of at least ten acyclic sp3 carbons
-    whose neighbours are all carbons (an acyl or alkyl tail, branched or not)."""
-    chain = set()
-    for a in mol.GetAtoms():
-        if (a.GetSymbol() == "C" and not a.IsInRing() and a.GetHybridization() == Chem.HybridizationType.SP3
-                and all(n.GetSymbol() == "C" for n in a.GetNeighbors())):
-            chain.add(a.GetIdx())
-    seen, n_long = set(), 0
-    for start in chain:
+    """Number of long hydrocarbon tails.
+
+    A tail is counted from its free end: a terminal methyl inside a connected group of tail
+    carbons (`_is_tail_carbon`), measured in carbons along that group to the nearest atom
+    where the group is attached to the rest of the molecule (the anchor, included). Tails of
+    at least `ACYL_MIN_TAIL` carbons count; two terminal methyls within
+    `_TAIL_END_MERGE_BONDS` bonds of each other are one (iso / anteiso branched) end.
+    An internal chain - tail carbons with no free end, attached on both sides - counts once
+    when it has `ACYL_MIN_TAIL` carbons, as every chain did in v1.2.0. A group with no anchor at all is a free hydrocarbon (an alkane), counted as two tails
+    when it reaches the length, since both of its ends are free.
+
+    Why not the v1.2.0 count of connected sp3 groups of ten or more: a cis double bond cut
+    an oleoyl chain into pieces of 7 and 8, so every unsaturated phospholipid (EPH, T7X)
+    scored below two; two tails joined at a branch carbon (the neopentyl core of LMNG) were
+    one group. Measuring from the free end fixes both. Internal chains still count once each
+    (an acetogenin's long alkylene, the aryl-capped acyl chain of a glycolipid analogue); one
+    of them never reaches two, so a PROTAC with one alkyl linker is not excluded.
+    """
+    tail = {a.GetIdx() for a in mol.GetAtoms() if _is_tail_carbon(a)}
+    if not tail:
+        return 0
+    seen: set[int] = set()
+    n_tails = 0
+    for start in tail:
         if start in seen:
             continue
-        stack, size = [start], 0
-        seen.add(start)
+        comp, stack = {start}, [start]
         while stack:
             cur = stack.pop()
-            size += 1
             for nb in mol.GetAtomWithIdx(cur).GetNeighbors():
                 k = nb.GetIdx()
-                if k in chain and k not in seen:
-                    seen.add(k)
+                if k in tail and k not in comp:
+                    comp.add(k)
                     stack.append(k)
-        if size >= 10:
-            n_long += 1
-    return n_long
+        seen |= comp
+        anchors = {i for i in comp
+                   if any(nb.GetIdx() not in comp for nb in mol.GetAtomWithIdx(i).GetNeighbors())}
+        ends = [i for i in comp if mol.GetAtomWithIdx(i).GetDegree() == 1]
+        if not ends:
+            # An internal chain, attached at both ends (an alkylene between two groups). It
+            # counts once if it is long enough, as in v1.2.0: one such chain never reaches the
+            # two-tail threshold, so a PROTAC with one alkyl linker stays in scope, but the long
+            # alkylene of an acetogenin (88I) or the aryl-capped acyl chain of an
+            # alpha-galactosylceramide analogue (7DW) still counts beside their free tail.
+            n_tails += 1 if len(comp) >= ACYL_MIN_TAIL else 0
+            continue
+        if not anchors:                       # a free hydrocarbon: both ends are free
+            n_tails += 2 if len(comp) >= ACYL_MIN_TAIL and len(ends) >= 2 else 0
+            continue
+
+        def dist_from(src):
+            d = {src: 0}
+            q = [src]
+            while q:
+                cur = q.pop(0)
+                for nb in mol.GetAtomWithIdx(cur).GetNeighbors():
+                    k = nb.GetIdx()
+                    if k in comp and k not in d:
+                        d[k] = d[cur] + 1
+                        q.append(k)
+            return d
+
+        long_ends = []
+        for e in ends:
+            d = dist_from(e)
+            to_anchor = min((d[a] for a in anchors if a in d), default=None)
+            if to_anchor is not None and to_anchor + 1 >= ACYL_MIN_TAIL:
+                long_ends.append((e, d))
+        clusters: list[list[int]] = []
+        for e, d in long_ends:
+            for cl in clusters:
+                if any(d.get(o, 10 ** 6) <= _TAIL_END_MERGE_BONDS for o in cl):
+                    cl.append(e)
+                    break
+            else:
+                clusters.append([e])
+        n_tails += len(clusters)
+    return n_tails
+
+
+def _hydrocarbon_group(mol, start: int, head: int) -> int:
+    """Carbons of the pure hydrocarbon group that begins at atom `start` and hangs off atom
+    `head`, or 0 if it is not one.
+
+    The group is everything reachable from `start` through carbon atoms without passing
+    `head`. It qualifies only if none of its carbons is aromatic and none is bonded to any
+    heteroatom except `head` itself: a straight or branched alkyl tail, an unsaturated one, or
+    one ending in a cyclohexyl (CYMAL). A group that reaches a second heteroatom (a linker
+    going on to another warhead) is not a tail, which is what keeps PROTAC linkers out.
+    """
+    first = mol.GetAtomWithIdx(start)
+    if first.GetSymbol() != "C":
+        return 0
+    group, stack = {start}, [start]
+    while stack:
+        cur = stack.pop()
+        atom = mol.GetAtomWithIdx(cur)
+        if atom.GetIsAromatic():
+            return 0
+        for nb in atom.GetNeighbors():
+            k = nb.GetIdx()
+            if k == head or k in group:
+                continue
+            if nb.GetSymbol() != "C":
+                return 0
+            group.add(k)
+            stack.append(k)
+    return len(group)
+
+
+#: Minimum carbons of the hydrocarbon tail on a surfactant head (`detergent`) or on a
+#: glycerol oxygen (`glycerolipid`). Seven is heptyl thioglucoside (HTG), the shortest
+#: detergent tail in common crystallographic use.
+DETERGENT_MIN_TAIL = 7
+GLYCEROLIPID_MIN_TAIL = 8
+
+_GLYCEROL = None
+
+
+def _glycerolipid_score(mol) -> int:
+    """Number of acyclic glycerol units carrying at least one fatty ester or ether.
+
+    The core is three acyclic carbons CH2-CH-CH2, each bonded to an oxygen. An oxygen
+    counts when it carries an acyl group, -O-C(=O)-R, or an alkyl group, -O-CH2-R, whose
+    hydrocarbon part R is a pure tail of at least `GLYCEROLIPID_MIN_TAIL` carbons. That is
+    the common skeleton of mono-, di- and triacylglycerols, every glycerophospholipid
+    (PC, PE, PS, PG, PI, PA), lysophospholipids, plasmalogen-type ether lipids and
+    galactolipids, however many tails survive in the deposited CCD and however short the
+    second one is (9PE carries heptanoyl next to stearoyl).
+    """
+    global _GLYCEROL
+    if _GLYCEROL is None:
+        _GLYCEROL = Chem.MolFromSmarts("[CH2;!R]([OX2])[CH1;!R]([OX2])[CH2;!R][OX2]")
+    n = 0
+    for match in mol.GetSubstructMatches(_GLYCEROL):
+        c1, o1, c2, o2, c3, o3 = match
+        fatty = False
+        for o_idx, c_idx in ((o1, c1), (o2, c2), (o3, c3)):
+            o = mol.GetAtomWithIdx(o_idx)
+            for nb in o.GetNeighbors():
+                k = nb.GetIdx()
+                if k == c_idx or nb.GetSymbol() != "C":
+                    continue
+                carbonyl = any(b.GetBondType() == Chem.BondType.DOUBLE and
+                               b.GetOtherAtom(nb).GetSymbol() == "O" for b in nb.GetBonds())
+                if carbonyl:                                 # ester: R hangs off the carbonyl
+                    for r in nb.GetNeighbors():
+                        # acyl length counts the carbonyl carbon: octanoyl = 8
+                        if r.GetSymbol() == "C" and \
+                                1 + _hydrocarbon_group(mol, r.GetIdx(), k) >= GLYCEROLIPID_MIN_TAIL:
+                            fatty = True
+                else:                                        # ether: R starts at this carbon
+                    if _hydrocarbon_group(mol, k, o_idx) >= GLYCEROLIPID_MIN_TAIL:
+                        fatty = True
+        if fatty:
+            n += 1
+    return n
+
+
+_DETERGENT_HEADS = None
+
+
+def _detergent_score(mol) -> int:
+    """Number of surfactant heads that carry a hydrocarbon tail of `DETERGENT_MIN_TAIL` or more.
+
+    A head is an atom with a recognised polar group around it; its tail is a pure
+    hydrocarbon group bonded directly to that atom (`_hydrocarbon_group`). Heads:
+
+      glycoside       O or S bonded to the anomeric carbon of a sugar ring (alkyl glucosides,
+                      maltosides and thioglucosides: OG, DDM, UDM, DM, HTG, OTG, CYMAL)
+      polyethoxylate  an ether oxygen starting a run of three or more oxygens joined by
+                      -CH2-CH2- (C8E4, C12E8, Brij, Thesit)
+      amine oxide     N+ with an O- (LDAO)
+      quaternary N    N+ with four carbons (DTAB, Fos-choline's ammonium is not the tail
+                      bearer, but sulfobetaines and Zwittergents are)
+      sulfate         O bonded to S(=O)(=O) (SDS)
+      sulfonate       C-S(=O)(=O)O (alkyl sulfonates)
+      phosphate       O bonded to P(=O) (Fos-choline, alkyl phosphates)
+      glucamide       the carbonyl carbon of N-acyl-N-methylglucamine (MEGA-8/9/10)
+
+    plus one fixed pattern for the alkylphenol ethoxylates, whose tail is aromatic: the
+    4-(1,1,3,3-tetramethylbutyl)phenyl ether of Triton X (and its CCD fragments), matched
+    with at least one ethoxy unit.
+
+    A carboxylate is deliberately NOT a head: a fatty acid is a lipid that term 1 already
+    owns, and palmitate is on the reference list of compounds term 3 must not exclude.
+    """
+    global _DETERGENT_HEADS
+    if _DETERGENT_HEADS is None:
+        _DETERGENT_HEADS = {
+            "amine_oxide": Chem.MolFromSmarts("[NX4+]([OX1-])"),
+            "quaternary_n": Chem.MolFromSmarts("[NX4+;H0]([#6])([#6])([#6])[#6]"),
+            "sulfate": Chem.MolFromSmarts("[OX2]S(=O)(=O)[OX1,OX2H1,OX1-]"),
+            "sulfonate": Chem.MolFromSmarts("[SX4](=O)(=O)([OX1-,OX2H1])[#6]"),
+            "phosphate": Chem.MolFromSmarts("[OX2]P(=O)([OX1-,OX2])[OX1-,OX2]"),
+            "glucamide": Chem.MolFromSmarts(
+                "[CX3](=O)N(C)C[CH;!R](O)[CH;!R](O)[CH;!R](O)[CH;!R](O)[CH2]O"),
+            "triton": Chem.MolFromSmarts("CC(C)(C)CC(C)(C)c1ccc(O[CH2][CH2]O)cc1"),
+        }
+    heads: set[int] = set()
+
+    # glycoside O/S on a sugar ring's anomeric carbon
+    # In a nucleotide or a nucleotide-sugar conjugate, an alkyl glycoside is not a surfactant
+    # head: YDD, an ADP-ribose whose distal ribose carries a 1-O-tetradecyl group, is a
+    # nucleotide analogue. A molecule holding a nucleoside (a sugar ring with a ring carbon
+    # bonded to an aromatic atom, the nucleobase) is therefore not tested for glycoside heads.
+    sugar_rings = [ring for ring in mol.GetRingInfo().AtomRings() if _is_sugar_ring(mol, ring)]
+    has_nucleoside = any(nb.GetIsAromatic() and nb.GetIdx() not in ring
+                         for ring in sugar_rings for i in ring
+                         for nb in mol.GetAtomWithIdx(i).GetNeighbors())
+    sugar_atoms = set() if has_nucleoside else {i for ring in sugar_rings for i in ring}
+    for atom in mol.GetAtoms():
+        if atom.GetSymbol() in ("O", "S") and atom.GetDegree() == 2 and not atom.IsInRing():
+            nbs = atom.GetNeighbors()
+            if any(n.GetIdx() in sugar_atoms for n in nbs):
+                for n in nbs:
+                    if n.GetIdx() not in sugar_atoms and \
+                            _hydrocarbon_group(mol, n.GetIdx(), atom.GetIdx()) >= DETERGENT_MIN_TAIL:
+                        heads.add(atom.GetIdx())
+
+    # polyethoxylate: an ether O at the end of a run of >= 3 oxygens joined by -CH2-CH2-
+    eth = Chem.MolFromSmarts("[OX2;!R][CH2;!R][CH2;!R][OX2;!R][CH2;!R][CH2;!R][OX2;!R]")
+    for m in mol.GetSubstructMatches(eth, uniquify=False):
+        for o_idx in (m[0], m[6]):
+            o = mol.GetAtomWithIdx(o_idx)
+            for n in o.GetNeighbors():
+                if n.GetIdx() not in m and \
+                        _hydrocarbon_group(mol, n.GetIdx(), o_idx) >= DETERGENT_MIN_TAIL:
+                    heads.add(o_idx)
+
+    for name in ("amine_oxide", "quaternary_n", "sulfate", "sulfonate", "phosphate"):
+        # uniquify=False: a phosphodiester or a sulfate half-ester matches with either oxygen
+        # first, and the one bonded to the tail must be among the matches tried
+        for m in mol.GetSubstructMatches(_DETERGENT_HEADS[name], uniquify=False):
+            h = m[0]                         # N+, bridging O, S or ester O
+            # every neighbour is tried, matched or not: the tail carbon of a quaternary
+            # ammonium or a sulfonate is itself part of the match
+            for n in mol.GetAtomWithIdx(h).GetNeighbors():
+                if _hydrocarbon_group(mol, n.GetIdx(), h) >= DETERGENT_MIN_TAIL:
+                    heads.add(h)
+
+    for m in mol.GetSubstructMatches(_DETERGENT_HEADS["glucamide"], uniquify=False):
+        c = m[0]
+        for n in mol.GetAtomWithIdx(c).GetNeighbors():
+            # acyl length counts the carbonyl carbon: MEGA-8 is octanoyl
+            if n.GetIdx() not in m and n.GetSymbol() == "C" and \
+                    1 + _hydrocarbon_group(mol, n.GetIdx(), c) >= DETERGENT_MIN_TAIL:
+                heads.add(c)
+
+    n_triton = len(mol.GetSubstructMatches(_DETERGENT_HEADS["triton"]))
+    return len(heads) + n_triton
 
 
 def _is_sugar_ring(mol, ring) -> bool:
@@ -490,6 +944,55 @@ def _glycan_score(mol) -> int:
     for i in range(len(rings)):
         sizes[find(i)] = sizes.get(find(i), 0) + 1
     return max(sizes.values())
+
+
+#: Glycan-family exception: an oligosaccharide is a glycoside, not a glycan, when its largest
+#: non-sugar fragment (the aglycone) carries a ring and has at least this many heavy atoms.
+#: Declared with a margin on both sides, not fitted: chromogenic and fluorogenic tags on
+#: synthetic glycan substrates have 9 (4-nitrophenyl) to 13 (4-methylumbelliferyl) heavy atoms,
+#: drug aglycones start in the mid-20s (digitoxigenin, the cardenolide of digitoxin, has 26).
+GLYCOSIDE_MIN_AGLYCONE = 20
+
+
+def _glycoside_aglycone(mol) -> tuple[int, int]:
+    """(heavy atoms, rings) of the largest fragment left once the sugar rings are removed.
+
+    Removed with each sugar ring: its exocyclic O and N substituents (so the glycosidic oxygen
+    goes and the aglycone comes away) and its hydroxymethyl carbon. (0, 0) when the compound is
+    all sugar. Ring counting uses the fragment's own ring perception, so a ring cut open by the
+    removal does not count."""
+    sugar = [set(r) for r in mol.GetRingInfo().AtomRings() if _is_sugar_ring(mol, r)]
+    if not sugar:
+        return 0, 0
+    drop: set[int] = set().union(*sugar)
+    for ring in sugar:
+        for idx in ring:
+            for nb in mol.GetAtomWithIdx(idx).GetNeighbors():
+                j = nb.GetIdx()
+                if j in drop:
+                    continue
+                if nb.GetSymbol() in ("O", "N"):
+                    drop.add(j)
+                elif (nb.GetSymbol() == "C" and nb.GetDegree() <= 2
+                      and any(x.GetSymbol() == "O" for x in nb.GetNeighbors())):
+                    drop.add(j)
+    keep = [a.GetIdx() for a in mol.GetAtoms() if a.GetIdx() not in drop and a.GetAtomicNum() > 1]
+    if not keep:
+        return 0, 0
+    rw = Chem.RWMol(mol)
+    for idx in sorted(drop, reverse=True):
+        rw.RemoveAtom(idx)
+    frags = Chem.GetMolFrags(rw.GetMol(), asMols=True, sanitizeFrags=False)
+    best = max(frags, key=lambda f: f.GetNumHeavyAtoms())
+    best.UpdatePropertyCache(strict=False)
+    Chem.FastFindRings(best)
+    return best.GetNumHeavyAtoms(), best.GetRingInfo().NumRings()
+
+
+def _is_glycoside(mol) -> bool:
+    """An oligosaccharide on a drug-sized, ring-bearing aglycone (see GLYCOSIDE_MIN_AGLYCONE)."""
+    n_heavy, n_rings = _glycoside_aglycone(mol)
+    return n_rings > 0 and n_heavy >= GLYCOSIDE_MIN_AGLYCONE
 
 
 def _polyether_score(mol) -> int:
@@ -799,6 +1302,9 @@ class SubstructureVerdict:
     terms: tuple[str, ...]
     counts: Mapping[str, int]
     parse_ok: bool
+    #: The glycan family would have fired, but the compound is a glycoside of a drug-sized,
+    #: ring-bearing aglycone (``GLYCOSIDE_MIN_AGLYCONE``) and was kept.
+    glycoside_spared: bool = False
 
     @property
     def reason(self) -> str:
@@ -832,6 +1338,7 @@ def classify_substructure(smiles: str | None) -> SubstructureVerdict:
     patterns = _compiled_patterns()
     counts: dict[str, int] = {}
     hits: list[str] = []
+    glycoside_spared = False
     for rule in SUBSTRUCTURE_RULES:
         if rule.name == "tetrapyrrole":
             score = _tetrapyrrole_score(mol)
@@ -843,15 +1350,22 @@ def classify_substructure(smiles: str | None) -> SubstructureVerdict:
             score = _acyl_chain_score(mol)
         elif rule.name == "metal_cluster":
             score = _metal_cluster_score(mol)
+        elif rule.name == "glycerolipid":
+            score = _glycerolipid_score(mol)
+        elif rule.name == "detergent":
+            score = _detergent_score(mol)
         else:
             score = sum(
                 len(mol.GetSubstructMatches(patt)) for patt in patterns[rule.name]
             )
         counts[rule.name] = score
         if score >= rule.min_matches:
+            if rule.name == "glycan" and _is_glycoside(mol):
+                glycoside_spared = True          # sugars on a drug-sized aglycone: not a glycan
+                continue
             hits.append(rule.name)
 
-    return SubstructureVerdict(bool(hits), tuple(hits), counts, True)
+    return SubstructureVerdict(bool(hits), tuple(hits), counts, True, glycoside_spared)
 
 
 def classify_many(smiles_by_ccd: Mapping[str, str | None]) -> pd.DataFrame:
@@ -869,6 +1383,7 @@ def classify_many(smiles_by_ccd: Mapping[str, str | None]) -> pd.DataFrame:
             "excluded_by_substructure": v.matched,
             "substructure_terms": v.reason,
             "smiles_parsed": v.parse_ok,
+            "glycoside_spared": v.glycoside_spared,
         }
         for rule in SUBSTRUCTURE_RULES:
             row[f"n_{rule.name}"] = v.counts.get(rule.name, 0)
@@ -881,17 +1396,25 @@ def classify_many(smiles_by_ccd: Mapping[str, str | None]) -> pd.DataFrame:
 # The full three-term rule
 # ---------------------------------------------------------------------------
 
-def rule_text(class_term: bool, substructure_term: bool) -> str:
+def rule_text(class_term: bool, substructure_term: bool, list_term: bool = True,
+              exemption_term: bool = True, lipid_list_term: bool = True) -> str:
     """The rule as one quotable string, naming only the terms actually used."""
     parts = []
     if class_term:
         parts.append(
-            f"ligand_class not in {NON_DESIGNED_CLASSES} [Step 5.6b]"
+            f"ligand_class not in {NON_DESIGNED_CLASSES} [Step 5.6b; steroid hormones and "
+            f"cyclic terpenoids are not lipids]"
         )
-    parts.append(f"frequency_in_pdb <= {FREQUENCY_THRESHOLD} [Step 5.1]")
+    parts.append(f"frequency_in_pdb <= {FREQUENCY_THRESHOLD}"
+                 + (" or a named approved drug" if exemption_term else "") + " [Step 5.1]")
     if substructure_term:
         names = "/".join(r.name for r in SUBSTRUCTURE_RULES)
-        parts.append(f"no {names} substructure [Step 5.6d, RDKit SMARTS]")
+        parts.append(f"no {names} substructure (glycosides of a drug-sized aglycone are not "
+                     f"glycans) [Step 5.6d, RDKit]")
+    if list_term:
+        parts.append("not a named steroidal detergent [Step 5.6d, CCD list]")
+    if lipid_list_term:
+        parts.append("not a named lipid [Step 5.6d, CCD list]")
     return " AND ".join(parts)
 
 
@@ -901,6 +1424,9 @@ def apply_scope_rule(
     frequency: Mapping[str, float] | None = None,
     smiles: Mapping[str, str | None] | None = None,
     frequency_threshold: int = FREQUENCY_THRESHOLD,
+    named_detergents: Mapping[str, str] | None = NAMED_DETERGENTS,
+    frequency_exempt: Mapping[str, str] | None = FREQUENCY_EXEMPT_DRUGS,
+    named_lipids: Mapping[str, str] | None = NAMED_LIPIDS,
 ) -> tuple[pd.DataFrame, dict]:
     """
     Apply the full union rule to every bridging CCD code.
@@ -916,6 +1442,15 @@ def apply_scope_rule(
     smiles
         {ccd: SMILES} from `compound_summary`.  None, or RDKit unavailable,
         disables term 3.
+    named_detergents
+        {ccd: description} excluded by code (term 4).  It needs neither RDKit nor a
+        SMILES, so it applies in the two-term fallback too.  None disables it.
+    frequency_exempt
+        {ccd: description} of approved drugs exempt from term 2 only (terms 1, 3 and 4
+        still apply). None disables the exemption.
+    named_lipids
+        {ccd: description} of lipids excluded by code (term 4, second list), recorded in
+        the column `excluded_by_named_lipid`. None disables it.
 
     Returns
     -------
@@ -928,6 +1463,9 @@ def apply_scope_rule(
     class_term = ligand_class is not None
     freq_term = frequency is not None
     sub_term = smiles is not None and _HAVE_RDKIT
+    list_term = named_detergents is not None
+    exempt_term = frequency_exempt is not None
+    lipid_list_term = named_lipids is not None
 
     sub_frame = classify_many(smiles) if sub_term else None
     pep_term = smiles is not None and _HAVE_RDKIT
@@ -938,17 +1476,24 @@ def apply_scope_rule(
         freq = (frequency or {}).get(ccd)
 
         by_class = bool(class_term and lc in NON_DESIGNED_CLASSES)
-        by_freq = bool(
+        above_freq = bool(
             freq_term and freq is not None and float(freq) > frequency_threshold
         )
+        freq_exempted = bool(above_freq and exempt_term and ccd in frequency_exempt)
+        by_freq = above_freq and not freq_exempted
 
         by_sub = False
         sub_reason = ""
         parsed = None
+        spared = None
         if sub_frame is not None and ccd in sub_frame.index:
             by_sub = bool(sub_frame.at[ccd, "excluded_by_substructure"])
             sub_reason = str(sub_frame.at[ccd, "substructure_terms"] or "")
             parsed = bool(sub_frame.at[ccd, "smiles_parsed"])
+            spared = bool(sub_frame.at[ccd, "glycoside_spared"])
+
+        by_list = bool(list_term and ccd in named_detergents)
+        by_named_lipid = bool(lipid_list_term and ccd in named_lipids)
 
         reasons = []
         if by_class:
@@ -957,6 +1502,10 @@ def apply_scope_rule(
             reasons.append(f"frequency:{int(freq)}")
         if by_sub:
             reasons.append(f"substructure:{sub_reason}")
+        if by_list:
+            reasons.append("list:detergent")
+        if by_named_lipid:
+            reasons.append("list:lipid")
 
         n_pep, is_pep = peptide_label((smiles or {}).get(ccd)) if pep_term else (None, None)
         n_ring_am = ring_amide_label((smiles or {}).get(ccd)) if pep_term else None
@@ -976,9 +1525,14 @@ def apply_scope_rule(
             "excluded_by_class": by_class,
             "excluded_by_frequency": by_freq,
             "excluded_by_substructure": by_sub,
+            "excluded_by_list": by_list,
+            "excluded_by_named_lipid": by_named_lipid,
+            "frequency_exempted": freq_exempted,
+            "glycoside_spared": spared,
             "substructure_terms": sub_reason,
             "smiles_parsed": parsed,
-            "is_designed_chemistry": not (by_class or by_freq or by_sub),
+            "is_designed_chemistry": not (by_class or by_freq or by_sub or by_list
+                                          or by_named_lipid),
             "exclusion_reason": "; ".join(reasons),
         })
 
@@ -994,7 +1548,7 @@ def apply_scope_rule(
         ).sum()
     )
     rule = {
-        "rule": rule_text(class_term, sub_term),
+        "rule": rule_text(class_term, sub_term, list_term, exempt_term, lipid_list_term),
         "class_term_applied": class_term,
         "frequency_term_applied": freq_term,
         "substructure_term_applied": sub_term,
@@ -1018,6 +1572,25 @@ def apply_scope_rule(
         "n_excluded_by_frequency": int(frame["excluded_by_frequency"].sum()),
         "n_excluded_by_substructure": int(frame["excluded_by_substructure"].sum()),
         "n_excluded_by_substructure_only": only_sub,
+        "list_term_applied": list_term,
+        "named_detergents": dict(named_detergents or {}),
+        "n_excluded_by_list": int(frame["excluded_by_list"].sum()),
+        "n_excluded_by_list_only": int((frame["excluded_by_list"] & ~frame["excluded_by_class"]
+                                        & ~frame["excluded_by_frequency"]
+                                        & ~frame["excluded_by_substructure"]).sum()),
+        "named_lipid_term_applied": lipid_list_term,
+        "named_lipids": dict(named_lipids or {}),
+        "n_excluded_by_named_lipid": int(frame["excluded_by_named_lipid"].sum()),
+        "n_excluded_by_named_lipid_only": int((frame["excluded_by_named_lipid"]
+                                               & ~frame["excluded_by_class"]
+                                               & ~frame["excluded_by_frequency"]
+                                               & ~frame["excluded_by_substructure"]
+                                               & ~frame["excluded_by_list"]).sum()),
+        "frequency_exemption_applied": exempt_term,
+        "frequency_exempt_drugs": dict(frequency_exempt or {}),
+        "n_frequency_exempted": int(frame["frequency_exempted"].sum()),
+        "glycoside_min_aglycone": GLYCOSIDE_MIN_AGLYCONE,
+        "n_glycoside_spared": int(frame["glycoside_spared"].fillna(False).astype(bool).sum()),
         "peptide_label_applied": pep_term,
         "peptide_min_bonds": PEPTIDE_MIN_BONDS,
         "peptide_min_ring_amides": PEPTIDE_MIN_RING_AMIDES,
@@ -1067,8 +1640,32 @@ def format_scope_report(frame: pd.DataFrame, rule: dict) -> str:
             f"  ({rule['n_excluded_by_substructure_only']} caught ONLY here)"
             if rule["substructure_term_applied"] else "  (term not applied)"
         ),
-        f"  rule: {rule['rule']}",
     ]
+    if rule.get("list_term_applied"):
+        named = frame[frame["excluded_by_list"]].index.tolist() if "excluded_by_list" in frame else []
+        lines.append(
+            f"    by the named-detergent list : {rule['n_excluded_by_list']}"
+            f"  ({rule['n_excluded_by_list_only']} caught ONLY here)"
+            + (f": {', '.join(named)}" if named else ""))
+    if rule.get("named_lipid_term_applied"):
+        nl = (frame[frame["excluded_by_named_lipid"]].index.tolist()
+              if "excluded_by_named_lipid" in frame else [])
+        lines.append(
+            f"    by the named-lipid list     : {rule['n_excluded_by_named_lipid']}"
+            f"  ({rule['n_excluded_by_named_lipid_only']} caught ONLY here)"
+            + (f": {', '.join(nl)}" if nl else ""))
+    if rule.get("frequency_exemption_applied"):
+        ex = frame.index[frame["frequency_exempted"]].tolist()
+        lines.append(
+            f"    exempt from the frequency term (named approved drugs): {len(ex)}"
+            + (f": {', '.join(ex)}" if ex else ""))
+    if rule.get("substructure_term_applied") and "glycoside_spared" in frame:
+        gs = frame.index[frame["glycoside_spared"].fillna(False).astype(bool)].tolist()
+        lines.append(
+            f"    glycosides kept by the glycan family (aglycone >= "
+            f"{rule['glycoside_min_aglycone']} heavy atoms with a ring): {len(gs)}"
+            + (f": {', '.join(gs)}" if gs else ""))
+    lines.append(f"  rule: {rule['rule']}")
     if rule.get("peptide_label_applied"):
         lines.append(
             f"  peptides (>= {rule['peptide_min_bonds']} alpha-amino-acid amide bonds, or a macrocycle with "
