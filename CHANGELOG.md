@@ -8,11 +8,466 @@ code is a new build, not a new version.
 
 ---
 
+## Unreleased
+
+### Added — `has_peptide_partner` in `df_final_all`
+
+Step 5.6d writes `has_peptide_partner` and `peptide_partner_entities` (an entry rests on a partner of 300–2,000 Da,
+e.g. a 14-3-3 client peptide or an Aux/IAA degron) into `df_final_all`, beside `peptide_ligand`, `macrocycle_ligand`
+and `registry_tier`; until now only the Step 6 subsets carried them. Same function as Step 6.1
+(`partner_scope.annotate_peptide_partners`), no API call; Step 6.1 still recomputes them. The Step 5.6d and Step 6.1
+documentation and the *Output File Reference* of the pipeline notebook are updated. `dataset_analysis` §2b reads the
+column when present and computes it otherwise (it raised `KeyError: 'has_peptide_partner'` on 2026-12-01).
+`assumptions.md` §44. **Re-run Step 5.6d** (or the pipeline from it) to add the columns to an existing build.
+
+### Added — engagement diagnostic for adjudicated broad-set entries
+
+A cell in `dataset_analysis` §2b prints the Step 5.5b contact descriptors (ligand atoms and residues per side, the
+share of the molecule each side and either side touches) for the molecules adjudicated as peripheral lipids or as
+catalytic transfer, against the same quantities per layer. On the build of 2026-12-02 no descriptor separates the
+flagged lipids from the lipid family, so no filter was added (`assumptions.md` §44).
+
+### Numbers — `dataset_numbers.md` rewritten from the build of 2026-12-02 (PDB release 2026-12-02)
+
+All seven notebooks re-run on a fresh retrieval; every code cell ran and none raised. The settings cell carried
+`PDB_RELEASE_DATE = "2026-02-12"` (a typing error), so the data of release 2026-12-02 are labelled 2026-02-12 in the
+stamp and the cache names; the numbers are unaffected. Step 1 **75,233**, Step 2 **13,757** (60 codes filled in 1,516
+entries), Step 4 **11,121** (80.8%; 49,589 requests, all answered; 0 without a binding-site record), ≥ 2 contact
+residues **7,822**. Bound molecules 114,054; bridging compounds 3,000; designed scope **2,321** (77.4%). UPS reference
+set **402 entries, 115 systems** (glue 217 / 72, hook 84 / 29, PROTAC 106 / 31). Every statistic keeps its direction
+and significance (H-bond asymmetry glue vs PROTAC r 0.620, p_adj 3.4 × 10⁻⁶; interface area PROTAC vs hook r −0.499,
+p_adj 0.0076; glue vs hook H-bond asymmetry p_adj 0.0501, null). External recall unchanged (362 of 483). Endogenous
+layer 5,381 entries (48.4%). Precision, from the sample drawn on the build of 2026-11-30 and adjudicated (98 of 100):
+structural 73.7%, induced-proximity 42.8%, population-weighted.
+
+### Added — induced proximity outside the designed scope (Figure 7)
+
+New `scripts/proximity_layers.py` reads the Step 5.6d verdict into layers of bridging chemistry — `designed`,
+`endogenous` (cofactor, lipid, glycan, tetrapyrrole, isoprenoid, metal-cluster families), `additive` (detergents,
+polyethylene glycols) and `recurrent` (excluded for frequency alone; reported, not interpreted) — without changing any
+verdict. `dataset_analysis.ipynb` gains §2 *Induced proximity by endogenous molecules*: entries per layer, the
+endogenous layer by family and topology, the mode-of-action call per layer, the unsigned per-side H-bond asymmetry
+with one median per compound and one test (designed against endogenous), the status of named natural-product glues,
+and the protein–peptide entries. New Figure 7 (`fig7_beyond_ups`): designed chemistry and the registry tiers inside
+and outside the UPS reference set, the same per deposition year, the endogenous families, and the asymmetry panel.
+18 new tests (`tests/test_proximity_layers.py`; 662 in all). `assumptions.md` §43. **Run `dataset_analysis`** (after
+§4b) to draw it; no pipeline step changes.
+
+### Changed — Figure S1 folded into Figure 4; figures renumbered; statistics wording
+
+Figure 4 gains panel E (observations per independent system behind each comparison of Table 3), drawn in its own
+sub-figure; the Figure S1 cells are removed from `binding_site_analysis`. Renumbered: Figure 7 → 8 (numbering),
+8 → 9 (ubiquitination), 9 → 10 (external validation); S2 → S1, S3 → S2, S4 → S3, S5 → S4, with the file names. The
+cluster permutation test is printed as a robustness check only. **Run `binding_site_analysis`,
+`small_molecule_compound_analysis`, `ubiquitination_analysis` and `external_validation`** to write the figures under
+their new names; delete the old files from `outputs/figures/`.
+
+### Numbers — `dataset_numbers.md` rewritten from the 2026-11-30 run of the 2026-11-18 build
+
+All seven notebooks re-run with the Step 2 weight fallback and the Step 4 no-site-data rule; every code
+cell ran and none raised. Step 2 passes **13,716** entries (+342; 62 codes filled in 1,524 entries),
+Step 4 validates **11,055** (+217, 80.6%; 0 unanswered, 53 without a binding-site record) and **7,761**
+hold ≥ 2 contact residues. Bound molecules 108,997; bridging compounds 2,980; designed scope **2,311 of
+2,980** (77.6%), compound notebook 2,288. Entry calls: glue_like 10,319 (93.3%), bivalent_like 598,
+ambiguous 138. Topology: 6,246 entries (56.5%) with no designed bridging molecule, natural-glue
+candidates 125. Registry tier 838 / 2,374 entries. External recall **362 of 483 (74.9%)**, ≥ 2 sources
+76 of 83; `shared_ligand_too_light` falls from 10 to 7. The UPS reference set is unchanged (401 entries,
+115 systems), so §7 statistics and the UPS-level numbers are unchanged. Two items from this run:
+ClassyFire did not answer for 31 compounds, and the small-glue subset lost 10 entries although the build
+grew — neither is explained yet (`dataset_numbers.md` §14).
+
+### Numbers — `dataset_numbers.md` rewritten from the 2026-11-27 run of the 2026-11-18 build
+
+All seven notebooks re-run with the scope refinements and the registry tier. Structural numbers are
+unchanged. Designed scope **2,296 of 2,936** CCDs (78.2%; 2,281 before the refinements); compound notebook
+2,274; Ro5 78.8%, Veber 63.1%. The per-modality compound statistics now read the designed scope (glue 137,
+PROTAC 83, hook 68 compounds). Registry tier: 833 entries in the drug tier, 2,364 in the registry tier.
+Figures 1 and 3 redrawn from this run with unchanged counts; the Key Takeaways now count 6 of 288 recurrent
+UPS compounds outside the designed scope (7 before the refinements).
+
+### Fixed — Step 4 stopped on entries that PDBe holds no binding-site record for
+
+After the Step 2 weight fallback, Step 4 raised on release 2026-11-18: 53 entries (0.4%) "unanswered". All 53 answer
+404 for every protein entity while the molecules endpoint answers 200 — recent cryo-EM assemblies with no
+binding-site record, not an outage. New `scripts/step4_outcomes.py`: an entry is `no_site_data` only when every
+entity is 404 and the entry itself answers; it is not counted as missing, not cached (asked again each run), and has
+its own limit (`STEP4_MAX_NO_SITE_DATA_FRAC`, 1%). A partial 404, an error or an exception stays unanswered.
+`SNAPSHOT.json` gains `step4_no_site_data_entries`. 13 new tests (`assumptions.md` §42).
+
+### Fixed — Step 2 dropped ligands whose weight the search index does not list
+
+Step 2 read ligand weights only from the entry's `compound_id` / `compound_weight` lists and counted a ligand
+absent from them as 0 Da. On release 2026-11-18, 96 codes shared by two proteins were absent in 1,699 entries,
+including the curated glue of 5exa (5SO), molecular tweezers, vinorelbine and vinblastine analogues. New
+`scripts/ligand_weights.py` takes the missing weights from the PDBe compound record (summary endpoint, per-release
+compound cache); the index weight always wins. BIRD (`PRD_*`) codes and unknown-ligand placeholders are reported,
+not filled. Step 2 prints what it filled; `SNAPSHOT.json` gains `step2_weight_fallback`. 10 new tests
+(`tests/test_ligand_weights.py`). **Changes the build:** re-run from Step 2 (`assumptions.md` §41).
+
+### Fixed — the miss diagnostic tested Step 4 on the wrong ligands, and skipped the accession test
+
+Found by opening the re-attributed misses by hand (2026-11-28): in 3ogk, 3zvu, 4ds8, 5m36, 5m37 and 7jux the
+ligand contacts one protein only, and 7qi1 has no bridging compound, yet all were `unexplained`.
+
+- `external_validation.ipynb` `has_bridging_instance` counted **any** bound molecule contacting two protein
+  entities. Step 4 counts only bound molecules of the Step 2 candidate ligands (`valid_shared_ligands`), so an
+  ion or a buffer molecule could stand in for a designed ligand that touches one protein. It now takes the
+  candidate ligands and tests only those, and reports the entities whose request was not answered.
+- New `gold_standard.step2_candidate_ligands(entity_docs, ccd_weights)`: Step 2's per-pair loop (distinct
+  entities, ligand > 150 Da, weight floor, real UniProt accession on both entities via
+  `partner_scope.entity_accession_status`), returning `(accession_ok, ccds)`. `DIAG_FIELDS` gains `compound_id`.
+- New miss classes, in pipeline order: `no_uniprot_accession` (Step 2, scope choice; after the weight floor,
+  before mutual PPI, as in `_pair_qualifies`), `binding_sites_unanswered` (Step 4; needs attention) and
+  `undiagnosed_step4` (Step 4 could not be tested). `no_bridging_instance` now names the ligands it tested.
+- **Re-run of the same day:** the 11 long-standing `unexplained` structures (2ovm, 4tr9, 6hmt, 6hn2, 6n4n,
+  6ob5, 6qtl, 6tz6, 7te8, 8b2i, 8b5p) are `no_uniprot_accession`. Eleven others (3jag, 3ogk, 3zvu, 4ds8, 5exa,
+  5m36, 5m37, 6rwh, 6rwi, 7jux, 8scb) had no Step 2 candidate ligand at all and landed in `undiagnosed_step4`:
+  the only ligand entities shared by two proteins were light. New `gold_standard.shared_ligand_weights` and
+  class `shared_ligand_too_light` (Step 2, before the entry-wide weight window, which cannot see this case).
+  7qi1 is the one `unexplained` left.
+- **Final run (17:38):** `shared_ligand_too_light` 10, `no_uniprot_accession` 11, `undiagnosed_step4` 1 (7jux),
+  `unexplained` 1 (7qi1); 68 misses (14.1%) are scope choices. Table 4 and the recall paragraph updated.
+- 18 new tests in `tests/test_gold_standard_miss_classes.py`.
+
+**Re-run `external_validation`** for the corrected breakdown; Table 4 and Figure 9C follow from it.
+
+### Fixed — external-validation miss classes are now read with the build's own scope
+
+The 2026-11-25 run of this build still classified with `REQUIRE_MUTUAL_PPI_IN_BUILD = True` and filed 12
+structures as `failed_mutual_ppi`. Classified as the build is made, 4 of them fail Step 4 and 8 pass every
+check the diagnostic makes, so `unexplained` is **19**, not 11; recall is unchanged at 0.743. The 8 (3ogk,
+3zvu, 4ds8, 5exa, 5m36, 5m37, 7jux, 7qi1) were then thought to be Step 2 accession misses: Step 2 rejects a pair whose
+entity has no UniProt accession, and the miss classifier has no class for that condition. `dataset_numbers.md`
+§0z compared the 2026-11-25 build's 69 `unexplained` with 11 from the old setting and named 4ds8 and 3ogk as
+new losses; the like-for-like comparison is 19 → 69, and both are missing from the 2026-11-18 build too.
+
+### Fixed — the Step 4 stamp on a build served from cache
+
+`SNAPSHOT.json` wrote `step4_empty_payload_entries: 0` and `step4_status_counts: {}` for a Step 4 served
+wholly from cache, which reads as "measured, nothing wrong". A cached record keeps no request outcome, so
+both are now `null` when Step 4 made no request, and the stamp gains `step4_entries_from_cache` and
+`step4_entries_retrieved`. `step4_retrieval_complete: true` stays: an entry with a failed request is never
+cached, so a fully cached Step 4 is complete by construction (`assumptions.md` §37). The snapshot cell prints
+the cache split.
+
+### Fixed — Step 4 treated an unanswered request as an entry without a bridging ligand
+
+Step 4 keeps an entry only when one bound molecule contacts two or more protein entities. It counted
+only connection errors and exhausted retries, so two other outcomes were silent: a response with a
+status other than 200, and an HTTP 200 whose payload held no binding-site data. Both read as "no
+bridging ligand", and both were **cacheable**, so the verdict was written to
+`step4_binding_sites_<release>.pkl` and reused by the next run.
+
+- Step 4 now tallies `step4_failed_ids` (not answered — non-200, bad JSON, exhausted retries,
+  connection error, timeout; **never cached**), `step4_empty_ids` (answered 200 with an empty
+  payload; cached but counted) and `step4_status_counts` (the status of every entity request), under
+  a lock because the fetch is threaded.
+- The runner cell prints the status histogram, one warning per non-empty tally, and the **Step 4
+  pass rate**, with the instruction to compare it against the previous build.
+- New `scripts/step4_recheck.py`: re-queries the binding-sites endpoint for a named list of entries
+  and reports, per entry, every request status and whether a bridging bound molecule is still
+  returned — which separates "lost to an unanswered request" from "PDBe removed the annotation"
+  without a rebuild.
+- `assumptions.md` §37, `PIPELINE_NOTES.md` §8b3 and the cache note in §6.
+
+### Changed — the scope rule no longer loses real drugs (Steps 5.6b and 5.6d)
+
+Each term of the designed-chemistry rule was read against the drugs it excluded, and narrowed where a drug
+was lost and nothing else would be gained by the exclusion. Measured on the 2026-11-18 tables before it went
+in (`assumptions.md` §40).
+
+- **Cyclic terpenoids are not lipids** (Step 5.6b, `is_cyclic_terpenoid`): ClassyFire "Prenol lipids" with a
+  terpenoid subclass and a ring, so carbenoxolone and the 14-3-3 glues cotylenin A and cotylenol are no longer
+  excluded by the class term. Acyclic isoprenoids, carotenoids, polyprenols, retinoids and quinone lipids stay
+  lipids. New columns `is_cyclic_terpenoid` and `has_ring` in `compound_ligand_class`.
+- **Named approved drugs are exempt from the frequency term only** (`FREQUENCY_EXEMPT_DRUGS`: methotrexate 90,
+  caffeine 96, paromomycin 107). The threshold stays at 60: between 60 and 300 the frequency term alone excludes
+  nucleotides, buffers, PEGs, amino acids and ions, which no family catches, and a DrugCentral link would readmit
+  ATP, AMP, adenosine, citrate and amino acids. New verdict column `frequency_exempted`.
+- **A glycoside of a drug-sized aglycone is not a glycan** (`GLYCOSIDE_MIN_AGLYCONE = 20` heavy atoms with a
+  ring), so digitoxin is in scope; lipid A, glycolipids, evernimicin and tagged glycan substrates stay out. New
+  verdict column `glycoside_spared`. Digitonin, which only the glycan family caught structurally, is added to
+  `NAMED_DETERGENTS`.
+- Step 5.6b prints what each lipid carve-out moved and every ring-bearing compound that keeps the lipid label (a
+  review list); Step 5.6d prints the exempted drugs and the kept glycosides. The rule string and rule JSON state
+  the refinements.
+- On the 2026-11-18 tables the frequency and glycoside changes move exactly four compounds into scope (2,281 →
+  2,285); the lipid carve-outs add the steroid hormones and the cyclic terpenoids that Step 5.6b reports.
+- 35 new tests in `test_designed_chemistry.py` (**603 tests** in all), built on the CCD SMILES of the compounds
+  each rule was designed around.
+
+### Added — `registry_tier` is a pipeline label (Step 5.6d), counted in the stamp
+
+- Step 5.6d writes `registry_tier` per compound into `compound_designed_chemistry` and per entry into
+  `df_final_all` (with `registry_ccds`): the strictest tier reached, `"drug"`, else `"registry"`,
+  else none. A label: nothing is removed, and the modality subsets do not carry it.
+- `SNAPSHOT.json` gains `registry_tier_definition`, `registry_tier_entries` and
+  `registry_tier_compounds` (tiers inclusive), recorded only when Step 5.6d ran in that kernel.
+- `dataset_analysis` §4b reads the build's columns, reports any drift from the current tier
+  definitions, and falls back to computing the tiers (with a warning) on a build without them.
+- New functions in `scripts/registry_links.py` (`compound_tier`, `compound_tiers`,
+  `annotate_registry_tier`, `tier_entry_counts`, `flags_from_registry_columns`); 6 new tests, one of
+  which checks that reading the columns gives exactly what computing from the cross-links gives
+  (568 tests in all).
+- `assumptions.md` §40 records the measurements behind three open scope decisions (the frequency
+  threshold, the glycan family, the ClassyFire lipid class); none is implemented.
+
+### Changed — steroid hormones are no longer labelled lipids (Step 5.6b)
+
+ClassyFire files every steroid under "Lipids and lipid-like molecules", so the BioDolphin lipid rule
+labelled testosterone and estradiol `lipid` and Step 5.6d excluded them from the designed scope, while
+progesterone and aldosterone stayed in scope only because ClassyFire had not classified them.
+
+- New `designed_chemistry.is_steroid_hormone()`: ClassyFire class "Steroids and steroid derivatives"
+  with an androstane, estrane or pregnane subclass. Such compounds get `ligand_class = "other
+  (classified)"`, `is_lipid = False` and a new `is_steroid_hormone` column. Sterols, bile acids and
+  steroidal glycosides stay lipids. 18 new tests.
+- Step 5.6b prints the steroids taken out of the lipid class and the steroids that keep it, each with
+  its ClassyFire subclass.
+- On the 2026-11-18 tables at most five compounds move into scope (EST, TES, ANO, Y4B, A8W):
+  2,281 → at most 2,286. No ClassyFire requests are needed; re-run Steps 5.6b and 5.6d.
+  `assumptions.md` §39.
+
+### Added — growth of entries bridged by registered pharmacological chemistry (`dataset_analysis` §4b)
+
+A ligand-side view beside the UPS reference set: an entry counts when a bridging compound is in the
+designed-chemistry scope **and** carries a `cross_links` entry to a registry. Two tiers: *drug*
+(DrugBank, ClinicalTrials, DrugCentral) and *registry* (+ SureChEMBL, Probes And Drugs, ChEMBL). PubChem is
+reported as a reference rate only, because it links almost every compound. ChEMBL is in the registry
+tier: it adds 212 in-scope compounds with published bioactivity and nothing else to show for them.
+
+- New `scripts/registry_links.py` and `tests/test_registry_links.py` (26 cases; with the 18 steroid
+  cases below, 562 tests in all).
+  The load-bearing test: a registry link alone never admits an entry, because NAG, ATP, NAD, citrate,
+  MES and HEPES all carry DrugBank, ClinicalTrials or SureChEMBL links.
+- §4b prints the subset sizes, the compound-level link rates, the compounds that drive each tier, and
+  the overlap with the UPS set, and plots entries per year (all, designed scope, both tiers) with the
+  linked share of the designed-scope entries per year.
+- Outputs: `registry_subset_by_year.csv`, `registry_subset_compounds_{drug,registry}.csv`.
+- `assumptions.md` §38 records the definition and its limits: coverage falls steeply for recently
+  deposited chemistry, so the registry curve understates recent growth; the drug tier misses the IMiD
+  glues (deposited as single enantiomers, approved as racemates) and admits drugs at obligate-heteromer
+  interfaces; links are a snapshot of external databases.
+
+### Added — Step 4 refuses to build on an incomplete retrieval, and the stamp records it
+
+Reporting the failures was not enough: the instrumented 2026-11-25 run printed its 404s and still
+completed through all seven notebooks, producing a full analysis on a build missing 1,181 entries.
+
+- Step 4 computes `STEP4_UNANSWERED_FRAC` and **raises** above `STEP4_MAX_UNANSWERED_FRAC` (0.2% of
+  candidate entries), with the request histogram, the retry cost and the next steps in the message.
+  `STEP4_ACCEPT_UNANSWERED = True` builds anyway.
+- `SNAPSHOT.json` gains `step4_entries_from_cache`, `step4_entries_retrieved`, `step4_requests`,
+  `step4_unanswered_entries`, `step4_empty_payload_entries`, `step4_status_counts`,
+  `step4_retrieval_complete` and `step4_accepted_incomplete`. A failed entry is never cached, so
+  `step4_retrieval_complete` holds for a cached build too; the empty-payload and status counts cover
+  only entries retrieved in that run and are `null` when none was. `step4_retrieval_complete` is
+  `null` — never inherited — only when Step 4 did not run in that kernel (`assumptions.md` §37).
+
+### Held — the PDB release 2026-11-25 build is incomplete, cause confirmed
+
+Step 1 candidates rose to 75,121 and Step 2 to 13,384, while Step 4 fell from 10,838 to 9,774 (pass
+rate 73.0% against 81.0%) with the code unchanged apart from `PDB_RELEASE_DATE`. The instrumented
+re-run (stamp 23:41:44 UTC) names the cause: **`200: 44,964, 404: 3,073` — 1,181 candidate entries
+were never answered**, with the PDBe entry pages failing at the same time. External recall fell from
+0.743 to 0.640 and the `unexplained` miss class from 19 to 69 (both classified with
+`REQUIRE_MUTUAL_PPI_IN_BUILD = False`; an earlier version of this entry said 11, a figure from the old
+setting), taking in rapamycin–mTOR structures and the three auxin–TIR1 structures that the 2026-11-18
+build holds. All seven clustered statistical results kept their
+direction and significance, which speaks for their robustness and not for the build. The numbers stay
+out of `dataset_numbers.md` (§0z has the evidence and the way to finish the build) and the reference
+build stays **2026-11-18**. The 1,181 entries were not cached, so completing it costs only their own
+requests once PDBe answers.
+
+### Changed — analysis-notebook documentation is written for the reader, not the diff
+
+Markdown and code comments across the six analysis notebooks no longer carry version archaeology:
+"v1.1 correction" blocks, "the previous version did X" explanations, cut-cell rationales, stale
+hard-coded counts from earlier builds and `(v1.2)` section markers are gone, with the operative
+instruction kept in each case. `external_validation.ipynb` also has
+`REQUIRE_MUTUAL_PPI_IN_BUILD = False`, matching the scope the current build is actually made with
+(it was `True`, which filed 62 misses as `failed_mutual_ppi` against a requirement the build does
+not apply). No code behaviour and no cell outputs changed otherwise.
+
+---
+
+## v1.2.1 — 2026-11-24
+
+Corrections, and one narrowing of the designed-chemistry scope. **The modality definitions are untouched**: a
+v1.2.0 build and a v1.2.1 build of the same PDB release hold the same entries in the same subsets. The
+designed-chemistry scope of Step 5.6d excludes detergents and glycerolipids it let through (below), so every
+compound-level figure that reads it changes. The reference build is PDB release **2026-11-18** (10,838 validated entries), re-run from scratch;
+`dataset_numbers.md` is rewritten from its printed output. Every statistical result of v1.2.0 keeps its
+direction and its significance one release later (`dataset_numbers.md` §7.5).
+
+### Fixed — `SNAPSHOT.json` wrote null for the two earlier funnel counts
+
+`n_step1_candidates` and `n_after_metadata_filter` were added in v1.2.0 guarded by
+`if "pdb_data" in globals()`. Both objects are deliberately released long before the stamp cell runs —
+`del pdb_data, pdbs_filtered__sharedligand_mw_ppi` in the Step 3 cell and
+`del df_min1res, df_pdbs_filtered__sharedligand_mw_ppi` at the end of Step 4 — so in a top-to-bottom run the
+guard could only ever write null, and Figure 1A had no Step 1 or Step 2 bar.
+
+- The **Step 1 cache cell** records `N_STEP1_CANDIDATES = len(pdb_data)` while the dict is alive, and the
+  **Step 2/2b count cell** records `N_AFTER_METADATA_FILTER`; both still print what they printed before.
+- The **snapshot cell** resolves each count from the first source that has it — the int recorded upstream, the
+  live object, `step1_pdb_ids.json` (Step 1 only), or the previous `SNAPSHOT.json` of the same PDB release —
+  and writes the source it used into the new `funnel_count_sources`. A count taken from an earlier stamp is
+  listed in `funnel_counts_carried_over` and printed as a warning, so it cannot pass as measured. Figure 1A
+  prints the same lines.
+- The stamp also records **`covalent_itypes`** (which interaction types counted as a covalent bond) and warns
+  when `pipeline_git_dirty` is true.
+- On the 2026-11-18 build both counts are "recorded in this run": 75,017 and 13,374.
+
+### Fixed — `plot_style.apply_style()` lost its own settings to the seaborn theme
+
+`apply_style()` set the ProxiPDB rcParams and *then* called `sns.set_theme(context="paper", style="ticks",
+rc=mpl.rcParams)`. seaborn rewrites the rcParams object before it applies `rc`, so the paper context won:
+fonts came out 9.6 / 8.8 pt instead of 8 / 7, the top and right spines came back, and seaborn's "deep" palette
+replaced the Okabe–Ito cycle. seaborn is now themed **first** and the ProxiPDB rcParams are applied on top.
+Every figure changes appearance; this is the style the manuscript figures are drawn in.
+
+### Changed — the covalent rule is one named set, and "covalent clash" is not in it
+
+A molecular hook is defined by a covalent protein–ligand bond read from the `atom_atom` interaction types.
+The literal string `"covalent"` was compared in two places (Step 5.5's scan and Step 6.1's
+`covalent_bm_set`), so the two could drift. New **`bm_subsets.COVALENT_ITYPES`** is the single set and
+**`is_covalent_itype()`** applies it, comparing after lower-casing and mapping spaces and hyphens to
+underscores; `notebook_helpers.covalent_bm_ids` imports the same function.
+
+PDBe entry pages show the phrase **"covalent clash"** for some ligands (A1AUO in 9c5v), and an intermediate
+revision of this release admitted it. That was wrong and is reverted: the API returns `clash` / `vdw_clash`
+for those contacts and no covalent term, and a covalent clash is a steric clash between covalently bonded
+atoms — a geometry problem in the deposited model, not a bond. `COVALENT_ITYPES` is `{"covalent"}`.
+
+**The data is unaffected either way.** On the 2026-11-18 build all 15,430 covalent bound molecules (3,885
+entries) are carried by `covalent`, no bound molecule was carried only by a clash label, and no other
+interaction type containing "coval" appears anywhere in the build. The Step 5.5 scan now prints the molecules
+per covalent label and every unadmitted "coval*" type with the entries carrying it, so a genuinely new
+spelling in a later release is visible in the build instead of silent. 14 new test cases
+(`tests/test_bm_subsets.py`).
+
+⚠ The `SNAPSHOT.json` of the 2026-11-18 build records `covalent_itypes: ["covalent", "covalent_clash"]`, from
+that intermediate revision. Re-run the snapshot cell after taking this release.
+
+### Changed — detergents and phospholipids are out of the designed-chemistry scope
+
+On the 2026-11-18 build the designed-scope compounds carrying both mode-of-action labels were led by two maltoside
+detergents (UMQ, LMN) and three phospholipids (EPH, T7X, 9PE). `scripts/designed_chemistry.py`:
+
+- **`acyl_lipid` measures tails from their free methyl end, double bonds included.** The v1.2.0 count of connected
+  sp3 groups cut every unsaturated tail (oleoyl 7 + 8) and merged two tails on a branch carbon (LMNG) into one, so no
+  unsaturated phospholipid and no LMNG was excluded. An internal alkylene (no free end) counts once, as before, so
+  one alkyl linker never excludes a PROTAC.
+- **New `glycerolipid` family**: an acyclic glycerol with an acyl or alkyl tail of eight or more carbons. Excludes
+  mono-, di- and triacylglycerols, all glycerophospholipids including lysophospholipids, and monoolein.
+- **New `detergent` family**: a surfactant head (alkyl glycoside or thioglycoside, short polyethoxylate, amine oxide,
+  quaternary ammonium, sulfate, sulfonate or phosphate ester, N-acyl glucamide; Triton X by its tert-octylphenyl
+  ether) carrying a pure hydrocarbon tail of seven or more carbons. A carboxylate is not a head.
+- **New fourth term, `NAMED_DETERGENTS`**: steroidal detergents no structural test can separate from designed
+  chemistry — CPS (CHAPS), CHD, DXC, I7Y (GDN fragment) — excluded by CCD code, also without RDKit. New verdict
+  column `excluded_by_list`, reason `list:detergent`, and rule-JSON fields `list_term_applied`, `named_detergents`,
+  `n_excluded_by_list`, `n_excluded_by_list_only`.
+- 41 new test cases (`tests/test_designed_chemistry.py`, 96 → 137): 23 detergents and lipids that must be excluded,
+  17 of them by their formula-checked CCD descriptors, and compounds that must stay (decylubiquinone, palmitate,
+  alkyl- and PEG-linked PROTACs, octyl gallate, butyl glucoside, choline). No verdict of the existing reference panel
+  changed except the lysophospholipid, now excluded by `glycerolipid` — which v1.2.0 kept only because its test could
+  not see one-tailed lipids. **Suite 518.**
+- **Audited on the 2026-11-18 build** (`scope_audit_2026-11-25.csv`): the 78 compounds the rule newly excludes are
+  50 glycero- and phospholipids, 21 detergents, 3 n-alkanes, an archaeal lipid, a lipid A analogue, cholesteryl
+  sulfate and an α-galactosylceramide analogue. The audit restored the v1.2.0 count of internal alkylenes (a draft had
+  let an acetogenin, 88I, and a galactosylceramide analogue, 7DW, back in) and keeps nucleotide analogues out of the
+  detergent test (YDD, an alkyl ADP-ribose). Nothing v1.2.0 excluded is let back in; 2,281 of 2,936 compounds are in
+  scope (v1.2.0 rule: 2,359).
+
+**To adopt:** re-run Step 5.6d (local) and the notebooks that read its verdict (`small_molecule_compound_analysis`,
+`dataset_analysis`, the open-checks cell of `external_validation`). The modality subsets do not change. See
+`assumptions.md` §36e.
+
+### Changed — figure cells
+
+All 13 figure cells were revised after the 2026-11-18 re-run, and the corrected `plot_style` is what they are
+drawn against.
+
+- **Panel labels are placed by variable.** Each cell declares `_PL_DX, _PL_DY = -3.0, 1.9` and calls
+  `_plabel()`, which lifts the label one further step for every extra title line, so a label cannot sit on a
+  panel title or a y-axis label.
+- Titles, axis labels and legends that collided at the corrected font size were shortened or moved.
+- **Figure 8B** uses symmetric-log axes (linear to 2, logarithmic above), so the geometry-dependent sites
+  crowded at the origin separate.
+- **Figure 4D** is titled "Effect size per structure and per system". On this build several comparisons lie
+  above the diagonal, so the earlier title ("Counting structures inflates effects") claimed more than the
+  panel shows.
+- **Figure 2A** draws `8vl9` (A1ACI, VHL and CDO1 — the worked example of the pipeline notebook) as the
+  glue-like case and `6bn7` bm2 (RN3) as the bivalent-like one, both declared in `EXAMPLE_GLUE` /
+  `EXAMPLE_BIVALENT`, with a printed note if an example's call is not the expected one.
+- **Figure 1A** reports which source each funnel count came from.
+
+### Changed — the PISA direct/weak split is not "area-based"
+
+v1.1 decided to report the split as area-based with the significance cut disclosed as non-discriminating.
+That is backwards, and the sensitivity grid says so on every build: tightening the p-value cut from 0.50 to
+0.10 costs 58.1 points of the direct calls and tightening the area floor from 200 to 500 Å² costs 5.8, and of
+the 158 weak calls in the UPS reference set **157 fail the p-value bar** and one fails on area alone. The
+split is a p-value cut with an area floor that almost nothing fails. `format_sensitivity()` in
+`scripts/pdbe_pisa_data_retrieval.py` no longer calls it area-based, and the manuscript and
+`dataset_numbers.md` §8a state it as a p-value cut throughout. The same module also imports the `Sequence` its
+`mechanism_sensitivity()` annotation names, and resolves its entity→chain column from the frame
+(`resolve_entity_chains_col`: the v1.2 name first, the v1.1 name still accepted, a named `KeyError` when neither is
+present) instead of defaulting to the v1.1 name — which on a v1.2 frame gave an empty chain map and an
+`no_interface` verdict for every entry, indistinguishable from a real absence.
+
+### Changed — the open-checks cell no longer exhausts memory
+
+The cell added in v1.2.0 to answer the three open checks of the draft began with
+`pd.read_pickle("../outputs/df_final_all.pkl")`. That frame carries the interaction profiles, the PISA
+payloads and the per-residue conservation dictionaries; unpickling it needs several GB and ended the WSL
+session, so the cell and the three after it never ran. It is rewritten to read `bound_molecule_moa.pkl` and
+the two compound tables (all small), to compute the same-compound readings from that table instead of
+rebuilding `bm_call_table` from the big frame, and to read the one column only the big frame has — the
+UniProt names per entry — from `df_final_all.csv` in chunks, as text, without parsing the dicts.
+
+### Measured — the 2026-11-18 build
+
+Seven notebooks re-run from scratch. Six ran to the end without an error. The build is one PDB release after
+v1.2.0's with unchanged code: Step 1 74,856 → **75,017**, Step 2 13,331 → **13,374**, validated 10,793 →
+**10,838**, at ≥ 2 contacts 7,533 → **7,564**. Subsets (per bound molecule, entries): small glues 2,739, large
+glues 856, bivalent 440, hooks 977, peptide 24; UPS 169 / 45 / 108 / 84 / 0; the UPS reference set is 401
+entries, 406 rows and **115 independent systems**. Entry calls: `glue_like` 10,131, `bivalent_like` 572,
+`ambiguous` 135; B3 decided 281 entries. Curated-label agreement **77.1%** over 34 systems (75.0% per entry);
+external recall **359 / 483 = 0.743**, unchanged, with 11 unexplained misses. Every clustered statistic keeps
+its direction and significance (interface area PROTAC vs hook r −0.502, p_adj 0.0071; H-bond asymmetry glue vs
+PROTAC r 0.647, hook vs PROTAC r 0.710; hydrophobicity r −0.359; the two glue-vs-hook comparisons and the
+exclusion burden null).
+
+**The same-compound reading that was pending in v1.2.0 ran:** restricted to the designed-chemistry scope,
+110 of 497 assessable compounds (22.1%) carry more than one label and 80 (16.1%) carry both decided labels —
+against 311 (35.4%) and 245 (27.9%) over all 2,936 bridging compounds, which is the glycan, lipid and cofactor
+background. Quote the scoped reading for designed chemistry.
+
+**Still open:** precision is not measured on this build (the §9 output of the supplied run is from an earlier
+kernel and the two scoring cells did not run); the macrocyclic-natural-glue and auxin/TIR1 checks need the
+rewritten cell; `pipeline_git_dirty` is true in the stamp. `dataset_numbers.md` §14 is the list.
+
+### Compatibility
+
+- **No re-run is required to adopt this release.** The covalent change is a no-op on any build whose
+  interaction types come from the PDBe API, the funnel counts are written by the snapshot cell alone, and the
+  figure and style changes only affect what is drawn. Re-run the snapshot cell to refresh
+  `covalent_itypes` and the funnel sources, and the figure cells to redraw.
+- `scripts/plot_style.py` changes the appearance of every figure. A figure drawn with the old file is set in
+  seaborn's paper theme, not the ProxiPDB style; redraw rather than mix the two in one manuscript.
+- `COVALENT_ITYPES` and `is_covalent_itype()` are additive. Code that compared `== "covalent"` still works.
+
+---
+
+---
+
 ## v1.2.0 — 2026-10-27
 
 Scope and schema change. **The pipeline must be re-run from Step 1.** Every count in
 `SNAPSHOT.json`, the funnel, the modality subsets and Figures 1–8 changes, and v1.1 figures must
-not be quoted beside a v1.2 build. `dataset_numbers.md` describes the build of 2026-11-18 (PDB release 2026-11-11; rewritten 2026-11-18 from the re-run of all seven notebooks).
+not be quoted beside a v1.2 build. `dataset_numbers.md` now describes the v1.2.1 build (PDB release 2026-11-18); the v1.2.0 figures for release 2026-11-11 are in this entry and in git history.
 
 The theme is that four different things had been conflated under "the protein–protein
 requirement", and the one doing the work was not any of them. v1.1.1 corrected the diagnostic
@@ -928,7 +1383,12 @@ rebuilt rather than translated. If you hold one, re-run the pipeline.
   costs 5.7. **The p-value cut does essentially all of the classification**, and essentially nothing
   in the dataset reaches p ≤ 0.1.
 - So the direct/weak split is reported as **area-based**, with the significance cut disclosed as
-  non-discriminating. The threshold-free **contact-presence** claim is unaffected: glue 98.8%,
+  non-discriminating.
+
+  > **Superseded in v1.2.1.** Calling it area-based is backwards. The sensitivity grid says so on every
+  > build since: the p-value cut costs ~58 points of the direct calls and the area floor ~6, and of the 158
+  > weak calls in the 2026-11-18 reference set 157 fail the p-value bar and one fails on area. It is a
+  > p-value cut with an area floor that almost nothing fails. The threshold-free **contact-presence** claim is unaffected: glue 98.8%,
   hook 100.0%, PROTAC 97.4%.
 
 ### Compound-endpoint stability

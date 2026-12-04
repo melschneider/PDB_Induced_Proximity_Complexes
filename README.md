@@ -8,9 +8,22 @@ Membership is decided **structurally, at the level of the individual bound-molec
 entry is kept only when one physical ligand copy is confirmed to contact at least two distinct
 protein entities. That is the test metadata alone cannot make.
 
-**Current build:** v1.2.0 · PDB release 2026-11-11 · **10,793 validated entries** (7,533 with ≥ 2
-contact residues per protein) · 106,191 bound molecules · 2,940 bridging compounds. Authoritative counts for any build are in
-`outputs/SNAPSHOT.json`.
+**Current build:** v1.3.0 (the unreleased changes of `CHANGELOG.md`) · PDB release 2026-12-02, built
+2026-12-02 · **11,121 validated entries** (7,822 with ≥ 2 contact residues per protein) · 114,054 bound
+molecules · 3,000 bridging compounds. Authoritative counts for any build are in `outputs/SNAPSHOT.json`.
+(The stamp of this build carries the release label `2026-02-12`, a typing error in the settings cell; the
+data are those of release 2026-12-02 — see `dataset_numbers.md`.)
+
+Two of the unreleased changes move the build, so a build made before 2026-11-30 is not comparable entry for
+entry:
+
+* **Step 2 ligand-weight fallback** (`assumptions.md` §41). Where the search index lists no weight for
+  a component, the weight is read from its PDBe compound record, so a heavy ligand is no longer taken
+  for 0 Da and dropped. 60 components in 1,516 entries on release 2026-12-02; BIRD (`PRD_*`) components are
+  not resolved this way.
+* **Step 4 no-binding-site-record rule** (§42). An entry whose every protein entity returns 404 while
+  the entry itself answers is recorded as having no site data and is not validated (53 entries on release 2026-11-18, none on 2026-12-02);
+  any other unanswered request is retried, and the step raises rather than building on a shortfall.
 
 ---
 
@@ -74,6 +87,9 @@ The pipeline itself and the other four analysis notebooks need none of them. **A
   If a step reports `0 entries from cache`, read that line first. Steps 4 and 5.5 write their cache
   every 1,000 entries, so an interrupted run resumes. The UniProt entry names (Step 5.3) are kept
   in `outputs/uniprot_entry_names.pkl`, which does not depend on the release.
+- Step 2 prints the ligand codes whose weight it filled from the compound records, and Step 4 prints
+  the entries with no binding-site record; both counts are written to `outputs/SNAPSHOT.json`
+  (`step2_weight_fallback`, `step4_no_site_data_entries`). Read them before quoting the funnel.
 - Full procedure, including the two acceptance tests to read after a build:
   [`PIPELINE_NOTES.md`](PIPELINE_NOTES.md) §9.
 
@@ -85,7 +101,7 @@ All in `outputs/`.
 
 | File | Content |
 |---|---|
-| `df_final_all.csv` / `.pkl` | The master table — every validated entry with all annotations |
+| `df_final_all.csv` / `.pkl` | The master table — every validated entry with all annotations, including the entry labels `has_peptide_partner` (a partner of 300–2,000 Da, e.g. a 14-3-3 client peptide), `peptide_ligand`, `macrocycle_ligand` and `registry_tier` |
 | `df_small_glues*.pkl`, `df_large_glues*.pkl`, `df_bivalent.pkl`, `df_protac_ubipathway.pkl`, `df_mhook*.pkl` | Modality subsets; `*_ubipathway` adds the UPS filter |
 | `df_peptide*.pkl` | Rows whose bound molecule is a peptide (`peptide_ligand`); that molecule is **not** in the glue, bivalent or hook subsets (Step 6.1 moves it here; the other molecules of its entry stay where they belong) |
 | `bound_molecule_moa.csv` / `.pkl` | One row per bound molecule (`pdb_id`, `bm_id`, `ccd_code`): its own mechanism call, weight, flags, the subsets it is in and why it is in none. Use it to find the molecule behind any row |
@@ -107,8 +123,8 @@ All in `outputs/`.
 
 **The subsets are built per bound molecule** (CCD code + `boundMoleculeId`). An entry that holds molecules of different kinds is one row in each subset one of its molecules belongs to, and each row holds only the molecules of that subset (`subset_bm_ids`, `subset_ccd_codes`, `moa_bm_id`, `moa_ccd_code`); a row's `moa_call` is the call of those molecules. Count entries with `pdb_id.nunique()`.
 
-A number of the subsets counts **rows (= entries) or bound molecules**: on the build of 2026-11-18 the small glues
-are 2,733 entries and 9,170 molecules, so say which one you mean (`dataset_numbers.md` §0d).
+A number of the subsets counts **rows (= entries) or bound molecules**: on the build of 2026-12-02 the small glues
+are 2,746 entries and 9,155 molecules, so say which one you mean (`dataset_numbers.md` §0d).
 
 **A molecular glue is `df_small_glues` ∪ `df_large_glues`.** The two sets can share an entry (a
 structure holding a small and a large compound, one row in each, each with its own molecule), so do not add their counts;
@@ -134,8 +150,8 @@ lighter than `MOA_SIZE_EXCLUSION_DA`, 600 Da), which should always go with `glue
 `dataset_analysis.ipynb` §2b checks that and lists the exceptions. The same section lists compounds
 (CCD codes) that act under different calls in different structures, with the PDB IDs. The thresholds
 are declared, not fitted, and `external_validation.ipynb` §7 scores them against curated labels.
-Report the `ambiguous` share beside any conclusion drawn from the call. On the build of 2026-11-18 it agrees with
-curated labels in 77.1% of 34 independent systems (22 of 24 curated PROTAC entries and 29 of 46 curated glue
+Report the `ambiguous` share beside any conclusion drawn from the call. On the build of 2026-12-02 it agrees with
+curated labels in 77.1% of 34 independent systems (23 of 24 curated PROTAC entries and 29 of 47 curated glue
 entries are called as curated): the call is a contact-geometry call, not a PROTAC detector, and it trades
 specificity for sensitivity (`dataset_numbers.md` §3). The 600–1700 Da split
 between large glues and bivalent molecules follows this call; the smallest known bivalent PROTAC is
@@ -149,16 +165,21 @@ These are the ones that change how a number should be read. The full technical r
 [`assumptions.md`](assumptions.md).
 
 **1. Membership is structural, so the database is broader than targeted degradation.**
-Once promiscuous cofactors are excluded, 56.9% of entries retain no bridging molecule at all —
-their sole basis for membership is a structural lipid or cofactor. The designed,
-UPS-associated core is 401 entries (build of 2026-11-18); because the UPS annotation also admits non-E3 proteins
-(KRAS, PIN1, prenyltransferase), 65 of 215 glue, 60 of 84 hook and 36 of 108 bivalent UPS entries rest only on such a
-protein, so read "UPS" as *ubiquitin-pathway-annotated*, not as *E3 ligase*. A hand-adjudicated sample (drawn from the v1.1 build) puts structural precision at
-**92%** and induced-proximity precision on the broad set at **8%**; the modality subsets are
-95–100% under either reading. Use the modality subsets for degrader work, not the master table.
+Once compounds found in more than 60 PDB entries are set aside, 56.5% of entries retain no bridging molecule
+at all, and 68.3% hold no compound of the designed scope. Endogenous molecules — lipids, glycans, tetrapyrroles,
+metal clusters, carotenoids, cofactors — bridge proteins in 48.4% of entries (`assumptions.md` §43); not every such
+bridge is induced proximity (peripheral membrane lipids and co-substrates at catalytic interfaces are among them).
+The designed, UPS-associated core is 402 entries (build of 2026-12-02); because the UPS annotation also admits
+non-E3 proteins (KRAS, PIN1, prenyltransferase), 67 of 217 glue, 60 of 84 hook and 33 of 106 bivalent UPS entries
+rest only on such a protein, so read "UPS" as *ubiquitin-pathway-annotated*, not as *E3 ligase*. A hand-adjudicated
+sample (drawn from the build of 2026-11-30; 98 of 100 rows) puts structural precision at **73.7%** and
+induced-proximity precision at **42.8%** overall, population-weighted, with the broad set at 72.7% and 40.9% and the
+modality subsets at 92–100% under either reading. Use the modality subsets for degrader work, not the master table.
+Entries that rest on a peptide-sized partner (614 on this build) carry `has_peptide_partner`; filter on it for
+protein–protein comparisons.
 
 **2. Statistics are reported per independent (E3, target) system, not per structure.**
-401 UPS entries reduce to **115 independent systems**. Per-entry tests overstate their degrees of
+402 UPS entries reduce to **115 independent systems**. Per-entry tests overstate their degrees of
 freedom several-fold. `scripts/cluster_stats.py` implements this and every reported comparison
 goes through it.
 
@@ -178,8 +199,12 @@ an empty list as "no contacts here".
 | `pdbe_conservation_data_retrieval.py` | PDBe per-residue conservation |
 | `uniprot_numbering.py` | Construct ⇄ UniProt residue numbering |
 | `cluster_stats.py` | The independent unit of observation, and every statistical test |
-| `designed_chemistry.py` | The three-term designed-chemistry scope rule |
+| `designed_chemistry.py` | The four-term designed-chemistry scope rule (class, frequency, substructure, named detergents) |
+| `registry_links.py` | Registry tiers (drug, registry) from the compounds' cross-references |
+| `proximity_layers.py` | Layers of bridging chemistry (designed, endogenous, additive, recurrent) for the description of induced proximity outside the designed scope |
 | `compound_cache.py` | Stable PDBe compound-endpoint retrieval |
+| `ligand_weights.py` | Step 2 weight fallback: component weights read from the PDBe compound records |
+| `step4_outcomes.py` | Step 4 request outcomes: retried, no-site-data and failed entries |
 | `release_cache.py` | One release setting and per-step caches for everything retrieved from the PDB |
 | `partner_scope.py` | Step 2 weight floor, UniProt-accession filter, partner classification |
 | `assembly_membership.py` | Step 2b assembly co-membership |
@@ -187,7 +212,7 @@ an empty list as "no contacts here".
 | `modality_sets.py` | The modality frames the analysis notebooks load (glues = small ∪ large, bivalent, hooks) |
 | `moa_analysis.py` | Checks of the mechanism call: size label against call, one CCD under different calls |
 | `uniprot_names.py` | Step 5.3 UniProt entry names, kept in `outputs/uniprot_entry_names.pkl` |
-| `gold_standard.py` | External benchmark loading and recall scoring |
+| `gold_standard.py` | External benchmark loading, recall scoring and the per-miss diagnosis |
 | `precision_audit.py` | Stratified sampling and scoring for the precision estimate |
 | `notebook_helpers.py` | Pure-logic filtering helpers extracted from notebook cells |
 | `plot_style.py` | Shared publication figure style |
@@ -197,6 +222,8 @@ an empty list as "no contacts here".
 ```bash
 uv run pytest tests/ -q          # no network calls; prints the current test count
 ```
+
+662 tests on the current working tree.
 
 ## Dependencies
 
@@ -213,6 +240,11 @@ keepalive:
 ```bash
 jupyter lab --ServerApp.tornado_settings="{'websocket_ping_interval': 30}"
 ```
+
+**Step 4 stops with a message about unanswered entries.** PDBe did not answer for more than the
+permitted share of candidates. Confirm the service is answering (`python scripts/step4_recheck.py
+<pdb_id> …`), then run the step again: entries with an unanswered request are never cached, so the
+re-run costs only their own requests.
 
 ---
 

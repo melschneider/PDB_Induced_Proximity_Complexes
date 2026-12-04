@@ -96,22 +96,45 @@ pooled with other unresolved rows. Pooling would manufacture one huge fake clust
 | Hydrophobicity, UPS vs target | r = −0.56, p = 1.2 × 10⁻⁴⁰ | r = −0.43, p_adj = 1.8 × 10⁻⁶; paired p = 4.8 × 10⁻⁴ | survives |
 | Exclusion burden, hook vs glue | — | r = 0.52, p_adj = 0.13 | descriptive only |
 
-All of them are exported to `outputs/binding_site_clustered_statistics.csv`. Figure S1 shows the
-per-entry and per-system effect sizes side by side for each family.
+All of them are exported to `outputs/binding_site_clustered_statistics.csv`. Figure 4D–E shows the
+per-entry and per-system effect sizes side by side, and the redundancy behind each comparison
+(Figure S1 until 2026-12-01). The cluster permutation test is a robustness check: it is printed, and
+named in the manuscript's Methods, but it is not a column of any table.
 
 ---
 
 ## 3. The designed-chemistry scope rule
 
-A bridging compound is **in scope** (designed chemistry) unless any of three terms excludes it:
+A bridging compound is **in scope** (designed chemistry) unless any of four terms excludes it:
 
 ```
-excluded  ⟸  ligand_class ∈ {cofactor classes, lipid, nucleotide, …}
+excluded  ⟸  ligand_class ∈ {cofactor, lipid, saccharide}
+                 (steroid hormones and ring-bearing terpenoids are not labelled lipid)
           ∪  frequency_in_pdb > 60
-          ∪  SMARTS / structural substructure ∈ {prenyl, polyene, glycan, polyether, acyl_lipid, metal_cluster, tetrapyrrole}
+                 (except the approved drugs in FREQUENCY_EXEMPT_DRUGS: methotrexate, caffeine, paromomycin)
+          ∪  structural substructure ∈ {prenyl, polyene, glycan, polyether, acyl_lipid, glycerolipid,
+                                        detergent, metal_cluster, tetrapyrrole}
+                 (a glycoside of a ring-bearing aglycone of ≥ 20 heavy atoms is not a glycan)
+          ∪  ccd_code ∈ NAMED_DETERGENTS   (CHAPS, cholate, deoxycholate, GDN, digitonin: steroidal, no hydrocarbon tail)
 ```
 
-On the current build **1,952 of 2,425** bridging CCDs are in scope. The rule is applied once in
+**The three refinements keep real drugs, not more noise.** Each was measured against the whole build before it went
+in (`assumptions.md` §40). On the 2026-11-18 tables the frequency exemption and the glycoside rule move exactly four
+compounds into scope (methotrexate, caffeine, paromomycin, digitoxin) and nothing else. The two lipid carve-outs act in
+Step 5.6b, on ClassyFire's subclass, and are expected to add the steroid hormones (up to five) and carbenoxolone,
+cotylenin A and cotylenol; Step 5.6b prints what each one moved. To check a scope change yourself, compare the
+`is_designed_chemistry` column of two `compound_designed_chemistry.csv` files.
+
+**When a drug you expect is out of scope**, read its `exclusion_reason` in `compound_designed_chemistry.csv`:
+- `class:lipid` — find it in Step 5.6b's review list of ring-bearing compounds that keep the lipid label; its ClassyFire
+  subclass says whether it is a hormone or terpenoid the carve-outs missed.
+- `frequency:N` — the frequency term alone. Add it to `FREQUENCY_EXEMPT_DRUGS` only if it is an approved drug and you
+  have read the other compounds at that frequency; every automatic rule tried readmits nucleotides or buffers.
+- `substructure:<family>` — the family's rationale is in the rule JSON; a family that fires on a drug is a bug to report
+  with the CCD code, not a list entry.
+
+On the 2026-11-18 build, before the detergent and glycerolipid families of v1.2.1, **2,359 of 2,936** bridging
+CCDs were in scope; Step 5.6d prints the count under the current rule. The rule is applied once in
 Step 5.6d and written to `compound_designed_chemistry.{csv,pkl}` plus a quotable
 `compound_designed_chemistry_rule.json`. **Read that file rather than reimplementing the rule** —
 that is why it exists.
@@ -120,7 +143,9 @@ that is why it exists.
 80% of bridging CCDs — which is a "not yet classified", not a fetch failure. A `ligand_class`-only
 scope removes under 10% of compounds. Adding the frequency term still left prenyl, polyene and
 porphyrin chemistry inside the designed set, because farnesyl is *both* unclassified and rare: no
-single term sees it. The substructure term excludes **106 compounds no other term catches**.
+single term sees it. The substructure term excluded **197 compounds no other term catches** on the 2026-11-18 build
+before v1.2.1 added `glycerolipid` and `detergent` and fixed `acyl_lipid`, which let unsaturated phospholipids,
+LMNG and every single-tailed detergent through (`assumptions.md` §36e).
 
 Without RDKit the rule degrades to its two original terms and records
 `substructure_term_applied: false`, so such a build is identifiable rather than silently different.
@@ -128,30 +153,33 @@ An unparsable SMILES is counted, never treated as an exclusion.
 
 ---
 
-## 4. Mechanism classification is area-based
+## 4. The mechanism classification is decided by the p-value cut
 
 `classify_mechanism(min_area=200, max_p_value=0.5)` splits interfaces into *direct* and *weak*. A
 threshold-sensitivity sweep (`mechanism_sensitivity()`, local, no re-fetch) showed that the two cuts
 are not doing comparable work:
 
-| Grid point | Direct share |
+| Grid point | Direct share (402 UPS entries, build of 2026-12-02) |
 |---|---|
-| `min_area=200`, `max_p_value=0.50` (default) | 59.3% |
-| `min_area=500`, `max_p_value=0.50` | 53.6% |
-| `min_area=200`, `max_p_value=0.10` | 2.2% |
+| `min_area=200`, `max_p_value=0.50` (default) | 58.7% |
+| `min_area=500`, `max_p_value=0.50` | 53.0% |
+| `min_area=200`, `max_p_value=0.10` | 1.7% |
 | `min_area=200`, `max_p_value=0.05` | 0.0% |
 
-Tightening the p-value cut costs **58.0 points**; tightening area costs **5.7**. Essentially nothing
+Tightening the p-value cut costs **58.0 points**; tightening area costs **5.8**. Essentially nothing
 in the dataset reaches p ≤ 0.1, so the significance cut is not discriminating between mechanisms —
 it is a near-uniform pass at 0.5 and a near-uniform fail below it.
 
-**Consequence for reporting:** the direct/weak split is an **area-based** classification, and the
-significance cut must be disclosed as non-discriminating. The **contact-presence** claim is
-threshold-free and unaffected — glue 98.8%, hook 100.0%, PROTAC 97.4%.
+**Consequence for reporting:** the direct/weak split is **a p-value cut with an area floor that almost
+nothing fails** — of the 158 weak calls in the v1.2.1 reference set, 157 fail the p-value bar (every one with
+a p-value present and above 0.5) and one fails on area alone. State the cut, call the split
+non-discriminating, and do **not** call it area-based: that was the v1.1 wording and it is backwards.
+The **contact-presence** claim is threshold-free and unaffected — glue 97.2%, hook 100.0%, PROTAC 99.0%.
 
-130 entries are missing from the interface layer entirely, dropped by the `max_response_mb=25`
-guard. That omission correlates with assembly size, so it is stamped in `SNAPSHOT.json` as
-`pisa_skipped_too_large` rather than left in a notebook log.
+Some entries are missing from the interface layer entirely, dropped by the `max_response_mb=25` guard
+(131 on the v1.2.1 build). That omission correlates with assembly size, so count it from
+`pisa_fetch_status == "too_large"` on the frame and report it beside any PISA figure; the PISA cell prints
+every skipped accession.
 
 ---
 
@@ -222,19 +250,27 @@ and do not settle the question. Step 5.5's check cell separates the two causes o
 `notebooks/external_validation.ipynb` scores recall against TPDdb and PROTAC-DB 3.0 and, more
 usefully, **diagnoses every miss**:
 
-| Miss class | n | Share |
+| Miss class (2026-11-18 build, 483 curated structures) | n | Share |
 |---|---|---|
-| `failed_mutual_ppi` | 178 | 36.9% |
-| other diagnosed classes | 297 | 61.4% |
-| **unexplained** | **8** | **1.7%** |
+| recovered | 359 | 74.3% |
+| `not_a_ternary_candidate` (the curated row is a binary complex) | 54 | 11.2% |
+| `ligand_entity_not_shared` (Step 2) | 41 | 8.5% |
+| `shared_ligand_too_light` (Step 2) | 10 | 2.1% |
+| `no_uniprot_accession` (Step 2) | 11 | 2.3% |
+| `outside_structural_prefilter` (Step 1) | 6 | 1.2% |
+| `undiagnosed_step4` | 1 | 0.2% |
+| **unexplained** | **1** | **0.2%** |
 
-`failed_mutual_ppi` being the dominant class matters: it is the same Step 2 annotation responsible
-for the non-monotonic build (§6). The 1.7% unexplained residue is the real measure of how well the
-pipeline's behaviour is understood.
+Each miss is attributed to the first stage that rejects it, so a Step 2 class names a threshold to
+reconsider. `unexplained` is the only class that can be a pipeline gap; the one left (7qi1) has no
+bridging compound. Before 2026-11-28 the class held 19, because the diagnostic tested Step 4 on any
+bound molecule and did not test the accession requirement or the weight of the shared ligands
+(`dataset_numbers.md` §13a). Set `REQUIRE_MUTUAL_PPI_IN_BUILD` to the scope the build was made with
+(`False` today): with `True` the classifier files misses as `failed_mutual_ppi` against a requirement the build does not apply.
 
-Against a naive PDBe keyword baseline, keyword recall of the reference set is 0.258 for *glue*,
-0.174 for *protac*, 0.385 for *degrad*, 0.429 for *glue ∪ protac* and 0.543 for any keyword — which
-is the argument for structural validation over text search.
+Against a naive PDBe keyword baseline, keyword recall of the reference set is 0.212 for *glue*,
+0.142 for *protac*, 0.319 for *degrad*, 0.352 for *glue ∪ protac* and 0.449 for any keyword (v1.2.1 build,
+corrected baseline) — which is the argument for structural validation over text search.
 
 ### Precision by hand adjudication
 
@@ -242,8 +278,11 @@ is the argument for structural validation over text search.
 curator fills in a verdict per row, and the result is reweighted to the population with Wilson score
 intervals.
 
-The first audit sampled 100 hits (25 per stratum) and returned 61 TP / 25 FP / 14 unsure. It is
-scored under **both** readings of what the database is for, because they disagree sharply:
+The first audit sampled 100 hits (25 per stratum) and returned 61 TP / 25 FP / 14 unsure. **It was drawn
+from a v1.1 build and describes that build**: the strata below are v1.1 populations, and no v1.2 figure exists
+yet (`dataset_numbers.md` §13c). Re-draw with the same seed, adjudicate and re-score before quoting a
+precision for a v1.2 build. It is scored under **both** readings of what the database is for, because they
+disagree sharply:
 
 | Stratum | Population | Sampled | Structural | Induced-proximity |
 |---|---|---|---|---|
@@ -294,7 +333,8 @@ and the Step 1 `FILTERS` and the Step 2 `filter_by_sharedligand_mw_ppi_loi` cell
 annotations that Step 2 reads.
 
 So a smaller result on a later release **is not a regression**, and the behaviour has to be disclosed
-rather than fixed. It is also the reason `failed_mutual_ppi` dominates the miss classes.
+rather than fixed. Since v1.2, Step 2 records the mutual annotation and no longer requires it
+(`assumptions.md` §32).
 
 ### One instability that was ours, not PDBe's
 
@@ -323,6 +363,10 @@ external; the second looked identical and was ours.
   A new release has a new file name, so nothing needs deleting, and a cache can no longer be mixed with fresh figures.
   That notebook **fails by stalling, not by raising**, and has twice been saved half-run — check
   `execution_count` continuity afterwards.
+- **Delete** `outputs/step4_binding_sites_<release>.pkl`, and only that file, when a build's Step 4
+  count is in doubt. Through v1.2.1 an unanswered request could be cached as "no bridging ligand"
+  (`assumptions.md` §37), so the cache can hold the very verdicts under investigation. Deleting it
+  costs one Step 4 retrieval and nothing else.
 
 ---
 
@@ -409,8 +453,10 @@ canonical sequence. A count is not a position, so `residue_count` keeps its name
 - **A diagnostic that depends on a stage must know whether the stage was reached.**
   `has_weight_qualifying_pair` is `None` when no ligand-sharing protein pair exists; treating `None`
   as `False` reported absent evidence for questions never asked.
-- **A precision worklist belongs to one build.** The supplied worklist predates v1.2; its figures
-  (91.9% structural, 11.8% induced-proximity) describe that build and must be labelled so.
+- **A precision worklist belongs to one build.** The current worklist was drawn on the build of 2026-11-30 and
+  adjudicated (98 of 100 rows: 73.7% structural, 42.8% induced-proximity overall); the cell refuses to redraw it and
+  says so when it is scored against a later build. The v1.1 figures (91.9%, 11.8%) describe that build. Quote each
+  with its build.
 - **Hard-coded statistics in notebook prose drift.** After a rescope, the v1.1 claims "area is null"
   and "H-bond asymmetry is the only surviving difference" remained in markdown and in figure titles,
   contradicting the printed tables. Titles and annotations that state a verdict are computed from the
@@ -429,12 +475,47 @@ canonical sequence. A count is not a position, so `residue_count` keeps its name
   drawn from all compounds is two different populations under one caption.
 - **The recorded commit is not the code that ran** when the tree is dirty. The snapshot now carries
   `pipeline_git_dirty`; commit before a release run.
-- **Entry counts and molecule counts differ by a factor.** 2,733 small-glue entries hold 9,170 bound molecules. A
+- **Entry counts and molecule counts differ by a factor.** 2,746 small-glue entries hold 9,155 bound molecules (build of 2026-12-02). A
   figure that does not name its unit cannot be checked.
-- **The share of same-compound label conflicts is a property of the background.** 34.8% of CCDs carry two labels,
+- **The share of same-compound label conflicts is a property of the background.** 35.5% of CCDs seen in two structures carry two labels (build of 2026-12-02),
   but the head of the list is NAG and other non-designed compounds. Read it with the designed-scope reading.
-- **UPS-annotated is not E3.** 65 of 215 glue, 60 of 84 hook and 36 of 108 PROTAC UPS entries rest only on a
-  non-E3 protein (`dataset_numbers.md` §0c).
+- **UPS-annotated is not E3.** 67 of 217 glue, 60 of 84 hook and 33 of 106 PROTAC UPS entries rest only on a
+  non-E3 protein (build of 2026-12-02) (`dataset_numbers.md` §0c).
+
+### 8b3. Found in the 2026-11-25 re-run
+
+- **A silent Step 4 shrinks the build and caches the result.** The candidate set grew by 10 entries
+  and the validated set fell by 1,064 (10,838 → 9,774; pass rate 81.0% → 73.0%), with no warning in
+  the run. Step 4 counted only connection errors and exhausted retries, so a non-200 status or an
+  HTTP 200 with an empty payload read as "no bridging ligand" — and was then written to
+  `step4_binding_sites_2026-11-25.pkl`. **Cause confirmed on the instrumented re-run: `200: 44,964,
+  404: 3,073`, leaving 1,181 candidate entries unanswered**, with the PDBe entry pages failing at
+  the same time (`dataset_numbers.md` §0z).
+- **Reporting a failure is not enough; the step has to stop.** The instrumented run printed its
+  3,073 404s and still completed through all seven notebooks, producing a full analysis on a build
+  missing a thousand entries. Step 4 now raises above `STEP4_MAX_UNANSWERED_FRAC` (0.2%), and
+  `SNAPSHOT.json` records `step4_retrieval_complete` either way (`assumptions.md` §37). A warning
+  nobody is present to read is not a safeguard.
+- **A statistical result surviving a broken build is not evidence the build is sound.** All seven
+  clustered comparisons kept their direction and significance on the 9,774-entry build. The
+  robustness is real and worth reporting; it says nothing about the entry counts, the composition,
+  the recall or the compound tables, which were all wrong.
+- **A loss that is not uniform over deposition years is not PDB growth.** 2006–2014 lost 19–36% of
+  their entries per year, 2020–2025 lost 5–9%, nothing before 1998 was lost, 2026 gained. Check the
+  `deposition_year` distribution against the previous build before accepting a changed total: it
+  separates a service problem from a release's real content.
+- **A loss spread evenly over `ligand_class` is not a re-annotation of one compound family.** Here:
+  unclassified −619, other −240, cofactor −130, saccharide −52, lipid −23.
+- **`scripts/step4_recheck.py` answers "was this entry lost or removed?"** per entry, without a
+  rebuild: it re-queries the binding-sites endpoint and reports whether a bridging bound molecule is
+  still returned, and the status of every request it took to find out.
+- **The `unexplained` class of `external_validation` is the cheapest canary for this whole failure
+  mode.** It holds curated structures that pass every offline check and are still missing from the
+  build — the signature of an unanswered request, not of a threshold. Classified the same way, it
+  went 19 → 69 while recall went 0.743 → 0.640, and the new members are landmark complexes that the
+  previous build holds (rapamycin–mTOR structures, the three auxin–TIR1 structures). The class is not
+  empty on a complete build (19 on 2026-11-18), so read its change, not its size, and compare two
+  builds only under the same `REQUIRE_MUTUAL_PPI_IN_BUILD`.
 
 ### 8c. Reading a mechanism call that surprises you
 
@@ -460,6 +541,10 @@ The order matters, and two of these have gone wrong before.
   step (1, 2b, 4, 5.1, 5.5, 5.5b, 5.6, 5.7, 5.8) caches under `<step>_<release>.pkl`; there is no
   per-step date or switch. For a new release, set the date to the current Wednesday release: the old
   release's files stay on disk and are not read. `FORCE_REFETCH = True` retrieves everything again.
+  **Read the first line the cell prints.** It warns when the date is not a Wednesday and when no cache exists
+  for it; PDBe serves only its current release, so a mistyped date retrieves the current data and labels them
+  with the wrong release (the build of 2026-12-02 ran with `2026-02-12`). If that happens, rename the
+  release-keyed cache files to the correct date and re-run from cache; the numbers do not change.
 - **Keep** `outputs/compound_annotation_cache_<release>.pkl`. It is what protects compound coverage from
   a transient network failure, and deleting it is how a build ends up at 70% coverage for no reason
   (section 6).
