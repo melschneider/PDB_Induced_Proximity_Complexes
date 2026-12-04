@@ -8,7 +8,7 @@ code is a new build, not a new version.
 
 ---
 
-## Unreleased
+## v1.3.0 — 2026-12-04
 
 ### Added — `has_peptide_partner` in `df_final_all`
 
