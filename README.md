@@ -270,7 +270,7 @@ reproducible from code alone (see [`PIPELINE_NOTES.md`](PIPELINE_NOTES.md) §10)
 
 ```
 Schneider, M. ProxiPDB: an instance-validated structural resource of induced-proximity
-ternary complexes from the Protein Data Bank (code, v1.3.0). Zenodo. https://doi.org/10.5281/zenodo.24836338
+ternary complexes from the Protein Data Bank (code). Zenodo. https://doi.org/10.5281/zenodo.24836337
 
 Schneider, M. ProxiPDB v1.3.0: instance-validated induced-proximity ternary complexes from the
 Protein Data Bank (dataset, PDB release 2026-12-02). Zenodo. https://doi.org/10.5281/zenodo.24837694
