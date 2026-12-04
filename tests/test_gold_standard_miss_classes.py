@@ -26,6 +26,8 @@ from scripts.gold_standard import (
     miss_class_summary,
     mutual_ppi_pairwise,
     shared_ligand_entities,
+    step2_candidate_ligands,
+    shared_ligand_weights,
 )
 
 
@@ -143,8 +145,9 @@ def test_bridging_instance_still_reachable(full_diagnosis):
 
 @pytest.mark.parametrize("stage_order", [
     ["outside_structural_prefilter", "ligand_entity_not_shared",
-     "outside_weight_window", "protein_below_weight_floor",
-     "failed_mutual_ppi", "no_bridging_instance"],
+     "shared_ligand_too_light", "outside_weight_window",
+     "protein_below_weight_floor", "no_uniprot_accession", "failed_mutual_ppi",
+     "binding_sites_unanswered", "no_bridging_instance"],
 ])
 def test_miss_classes_are_declared_in_pipeline_order(stage_order):
     """MISS_CLASSES ordering is load-bearing: miss_class_summary and the
@@ -355,3 +358,177 @@ def test_miss_class_summary_flags_unrecognised_classes():
     row = s[s.classification == "something_new"].iloc[0]
     assert row["roll_up"] == "needs_attention"
     assert "drifted apart" in row["description"]
+
+
+# ---------------------------------------------------------------------------
+# 2026-11-28: the accession requirement, and Step 4 on the candidate ligands
+# ---------------------------------------------------------------------------
+#
+# 19 curated structures were reported `unexplained` on the 2026-11-18 build.
+# Opened by hand, six had a candidate ligand contacting one protein only (a
+# Step 4 rejection the diagnostic missed, because it counted ANY bound molecule),
+# and Step 2's accession requirement was not tested at all.
+
+def _prot_lig(entity_id, weight, ligs, acc=None):
+    """A protein entity with `interacting_ligands` aligned to `int_lig_entity`."""
+    doc = _prot(entity_id, weight, [e for e, _ in ligs], acc=acc)
+    doc["interacting_ligands"] = [f"{ccd} : some name" for _, ccd in ligs]
+    return doc
+
+
+@pytest.fixture
+def glue_entry():
+    """14-3-3 + peptide sharing ligand entity 3 (5SO); a glycerol (entity 4,
+    GOL, 92 Da) is also on both."""
+    return [
+        _prot_lig("1", 26201.0, [("3", "5SO"), ("4", "GOL")], acc="P31947"),
+        _prot_lig("2", 1200.0, [("3", "5SO"), ("4", "GOL")], acc="P03372"),
+    ]
+
+
+def test_candidate_ligands_are_the_qualifying_ccds(glue_entry):
+    ok, ccds = step2_candidate_ligands(glue_entry)
+    assert ok is True
+    assert ccds == {"5SO", "GOL"}
+
+
+def test_candidate_ligands_apply_the_ligand_weight_floor(glue_entry):
+    """With compound weights, a ligand at or below 150 Da is not a candidate,
+    and a ligand with no recorded weight counts as 0 Da, as in Step 2."""
+    ok, ccds = step2_candidate_ligands(glue_entry, {"5SO": 712.8, "GOL": 92.1})
+    assert ccds == {"5SO"}
+    ok, ccds = step2_candidate_ligands(glue_entry, {"GOL": 92.1})
+    assert ccds == set()
+
+
+@pytest.mark.parametrize("acc", [None, "PRO_0000058606"])
+def test_peptide_without_accession_fails_step2(glue_entry, acc):
+    """No accession, or only a chain-feature identifier: Step 2 drops the pair."""
+    entry = [glue_entry[0], _prot_lig("2", 1200.0, [("3", "5SO")], acc=acc)]
+    ok, ccds = step2_candidate_ligands(entry)
+    assert ok is False
+    assert ccds == set()
+
+
+def test_accession_test_defers_to_the_weight_floor():
+    """No pair clears the weight floor: the verdict belongs to the floor."""
+    entry = [_prot_lig("1", 1500.0, [("3", "5SO")], acc="P31947"),
+             _prot_lig("2", 1200.0, [("3", "5SO")])]
+    ok, _ = step2_candidate_ligands(entry)
+    assert ok is None
+
+
+def test_accession_relaxed_reproduces_the_old_scope(glue_entry):
+    entry = [glue_entry[0], _prot_lig("2", 1200.0, [("3", "5SO")], acc=None)]
+    ok, ccds = step2_candidate_ligands(entry, require_real_accession=False)
+    assert ok is True and ccds == {"5SO"}
+
+
+def test_same_entity_twice_is_not_a_pair():
+    entry = [_prot_lig("1", 26201.0, [("3", "5SO"), ("3", "5SO")], acc="P31947")]
+    ok, ccds = step2_candidate_ligands(entry)
+    assert ok is None and ccds == set()
+
+
+def test_no_uniprot_accession_is_attributed(full_diagnosis):
+    d = full_diagnosis | {"has_accession_qualifying_pair": False,
+                          "has_bridging_instance": False}
+    cls, _ = classify_miss("xxxx", in_final=False, in_step1=True, diagnosis=d)
+    assert cls == "no_uniprot_accession"
+    assert PIPELINE_STAGE[cls] == "step2"
+
+
+def test_weight_floor_beats_accession(full_diagnosis):
+    """Step 2 tests the weight floor first, the accession second."""
+    d = full_diagnosis | {"has_weight_qualifying_pair": False,
+                          "has_accession_qualifying_pair": False}
+    cls, _ = classify_miss("xxxx", in_final=False, in_step1=True, diagnosis=d)
+    assert cls == "protein_below_weight_floor"
+
+
+def test_accession_beats_mutual_ppi(full_diagnosis):
+    d = full_diagnosis | {"has_accession_qualifying_pair": False,
+                          "mutual_ppi_pairwise": False}
+    cls, _ = classify_miss("xxxx", in_final=False, in_step1=True, diagnosis=d,
+                           require_mutual_ppi=True)
+    assert cls == "no_uniprot_accession"
+
+
+def test_no_bridging_instance_names_the_ligands_tested(full_diagnosis):
+    d = full_diagnosis | {"has_bridging_instance": False,
+                          "step4_ligands": ["OGK"]}
+    cls, detail = classify_miss("xxxx", in_final=False, in_step1=True,
+                                diagnosis=d)
+    assert cls == "no_bridging_instance"
+    assert "OGK" in detail
+
+
+def test_unanswered_entity_is_not_reported_as_no_bridging(full_diagnosis):
+    """A 404 for one entity is an unanswered question, as in Step 4."""
+    d = full_diagnosis | {"has_bridging_instance": False,
+                          "binding_sites_unanswered": ["2"]}
+    cls, detail = classify_miss("xxxx", in_final=False, in_step1=True,
+                                diagnosis=d)
+    assert cls == "binding_sites_unanswered"
+    assert "entity 2" in detail
+
+
+def test_untestable_step4_is_undiagnosed_not_unexplained(full_diagnosis):
+    d = full_diagnosis | {"has_bridging_instance": None}
+    cls, _ = classify_miss("xxxx", in_final=False, in_step1=True, diagnosis=d)
+    assert cls == "undiagnosed_step4"
+
+
+def test_new_classes_roll_up_as_intended():
+    df = miss_class_summary(["no_uniprot_accession", "binding_sites_unanswered",
+                             "undiagnosed_step4"])
+    roll = dict(zip(df["classification"], df["roll_up"]))
+    assert roll == {"no_uniprot_accession": "scope_choice",
+                    "binding_sites_unanswered": "needs_attention",
+                    "undiagnosed_step4": "needs_attention"}
+
+
+# The re-run of 2026-11-28: the designed ligand annotated against one protein,
+# a light molecule against two. Step 2 then has no candidate ligand.
+
+@pytest.fixture
+def one_sided_glue():
+    return [
+        _prot_lig("1", 60000.0, [("3", "OGK"), ("4", "SO4")], acc="O04197"),
+        _prot_lig("2", 2100.0, [("4", "SO4")], acc="Q9LMA8"),
+    ]
+
+
+def test_only_a_light_ligand_is_shared(one_sided_glue):
+    heavy, shared = shared_ligand_weights(one_sided_glue,
+                                          {"OGK": 650.0, "SO4": 96.1})
+    assert heavy is False
+    assert shared == {"SO4": 96.1}
+    ok, ccds = step2_candidate_ligands(one_sided_glue,
+                                       {"OGK": 650.0, "SO4": 96.1})
+    assert ccds == set()
+
+
+def test_shared_ligand_without_weight_counts_as_light(one_sided_glue):
+    heavy, shared = shared_ligand_weights(one_sided_glue, {"OGK": 650.0})
+    assert heavy is False and shared == {"SO4": None}
+
+
+def test_heavy_shared_ligand_passes(glue_entry):
+    heavy, shared = shared_ligand_weights(glue_entry, {"5SO": 712.8, "GOL": 92.1})
+    assert heavy is True and shared == {"5SO": 712.8, "GOL": 92.1}
+
+
+def test_shared_ligand_weights_without_weights_is_undetermined(glue_entry):
+    assert shared_ligand_weights(glue_entry, None) == (None, {})
+
+
+def test_shared_ligand_too_light_is_a_step2_class_before_the_floor(full_diagnosis):
+    d = full_diagnosis | {"shared_ligand_above_floor": False,
+                          "shared_ligands": {"SO4": 96.1, "NA": None},
+                          "has_weight_qualifying_pair": False,
+                          "has_bridging_instance": None}
+    cls, detail = classify_miss("xxxx", in_final=False, in_step1=True, diagnosis=d)
+    assert cls == "shared_ligand_too_light"
+    assert PIPELINE_STAGE[cls] == "step2"
+    assert "SO4 96 Da" in detail and "NA (no weight)" in detail

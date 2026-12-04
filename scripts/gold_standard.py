@@ -78,6 +78,36 @@ same: a plausible-looking breakdown with no error raised.  The classifier now
 reports `undiagnosed_*` rather than guessing when the evidence for a stage is
 absent, so a missing diagnostic field is visible instead of being absorbed by
 the next test down.
+
+─────────────────────────────────────────────────────────────────────────────
+2026-11-28 CORRECTION — TWO CONDITIONS THE DIAGNOSTIC DID NOT TEST
+─────────────────────────────────────────────────────────────────────────────
+On the 2026-11-18 build 19 curated structures were reported `unexplained`.
+Opened by hand, at least seven were not gaps:
+
+  * **Step 4 was tested on the wrong ligands.** The notebook's
+    `has_bridging_instance` accepted ANY bound molecule contacting two protein
+    entities. Step 4 accepts only a bound molecule of a Step 2 candidate ligand
+    (`valid_shared_ligands`). In 3ogk, 3zvu, 4ds8, 5m36, 5m37 and 7jux the
+    candidate ligand contacts one protein only (checked by hand), so Step 4
+    rejects them, yet the diagnostic did not report `no_bridging_instance`.
+    `step2_candidate_ligands` now returns the candidate ligands, and the
+    diagnostic tests only those. When the endpoint gives the diagnostic no
+    answer at all, the miss is now `undiagnosed_step4`, not `unexplained`.
+  * **Step 2's accession requirement was not tested.** Step 2 rejects a pair
+    whose entity has no UniProt accession, or only a chain-feature identifier
+    (`require_real_accession`; the largest Step 2 rejection, 76,996 pairs on
+    that build). It is now the class `no_uniprot_accession`.
+
+A third class, `binding_sites_unanswered`, separates "Step 4 saw no bridging
+instance" from "PDBe did not answer for one of the entities", which Step 4
+treats as unanswered and does not cache.
+
+The re-run then showed why those six had no Step 4 candidate at all: the only
+ligand entities annotated against two proteins were light (ions, buffer
+molecules), so Step 2 had no candidate ligand. That is Step 2's ligand-weight
+test applied to the SHARED ligands, which the entry-wide weight window cannot
+see; it is now the class `shared_ligand_too_light` (`shared_ligand_weights`).
 """
 
 from __future__ import annotations
@@ -417,6 +447,12 @@ MISS_CLASSES: dict[str, str] = {
         "one in Step 4 — failing it means the PDBe annotation does not even "
         "place one compound type on two proteins"
     ),
+    "shared_ligand_too_light": (
+        f"the only ligand entities shared by two protein entities weigh "
+        f"{LIGAND_WEIGHT_FLOOR} Da or less, or have no recorded weight (ions, "
+        f"buffer molecules), so Step 2 has no candidate ligand. The designed "
+        f"ligand, if any, is annotated against one protein only"
+    ),
     "outside_weight_window": (
         f"the bridging ligand falls outside the {LIGAND_WEIGHT_FLOOR}-"
         f"{LIGAND_WEIGHT_CEILING} Da candidate window"
@@ -428,14 +464,26 @@ MISS_CLASSES: dict[str, str] = {
         f"complexes (14-3-3/fusicoccin, auxin/TIR1) by construction — a scope "
         f"choice, not a defect, but a consequential one"
     ),
+    "no_uniprot_accession": (
+        "every protein pair that shares a ligand and clears the weight floor has "
+        "an entity with no UniProt accession (or only a chain-feature "
+        "identifier), so Step 2's accession requirement drops it — typical of "
+        "synthetic or unmapped peptides"
+    ),
     "failed_mutual_ppi": (
         "no candidate protein pair mutually annotates the other as an "
         "interaction partner, so the Step 2 metadata filter drops it"
     ),
+    "binding_sites_unanswered": (
+        "PDBe did not answer the binding-sites request for at least one protein "
+        "entity, and the entities it did answer for show no bridging instance; "
+        "Step 4 leaves such an entry out and retries it on the next run"
+    ),
     "no_bridging_instance": (
         "two or more proteins and a shared ligand type, but no single "
-        "bound-molecule instance contacts two of them — excluded by design, "
-        "and exactly the ambiguity instance-level validation exists to resolve"
+        "bound molecule of a Step 2 candidate ligand contacts two of them — "
+        "excluded by design, and exactly the ambiguity instance-level "
+        "validation exists to resolve"
     ),
     "undiagnosed_step1": (
         "no Step 1 membership evidence was supplied, so an earlier-stage "
@@ -444,6 +492,11 @@ MISS_CLASSES: dict[str, str] = {
     "undiagnosed_step2": (
         "Step 1 was passed but no Step 2 evidence was supplied, so the stage "
         "that rejected this structure is unknown — extend the live diagnostic"
+    ),
+    "undiagnosed_step4": (
+        "every Step 2 test passed, but the diagnostic could not test Step 4 "
+        "(no candidate ligand identified, or no binding-sites answer) — "
+        "re-run the diagnostic or open the entry"
     ),
     "unexplained": "passed every check we can test offline — inspect by hand",
 }
@@ -457,12 +510,16 @@ PIPELINE_STAGE: dict[str, str] = {
     "not_a_ternary_candidate": "source",
     "outside_structural_prefilter": "step1",
     "ligand_entity_not_shared": "step2",
+    "shared_ligand_too_light": "step2",
     "outside_weight_window": "step2",
     "protein_below_weight_floor": "step2",
+    "no_uniprot_accession": "step2",
     "failed_mutual_ppi": "step2",
+    "binding_sites_unanswered": "step4",
     "no_bridging_instance": "step4",
     "undiagnosed_step1": "undiagnosed",
     "undiagnosed_step2": "undiagnosed",
+    "undiagnosed_step4": "undiagnosed",
     "unexplained": "unexplained",
 }
 
@@ -475,8 +532,8 @@ NOT_A_PIPELINE_FAULT = frozenset({
 #: Classes that are consequences of a documented, adjustable threshold.
 SCOPE_CHOICE = frozenset({
     "outside_structural_prefilter", "ligand_entity_not_shared",
-    "outside_weight_window", "protein_below_weight_floor",
-    "failed_mutual_ppi",
+    "shared_ligand_too_light", "outside_weight_window", "protein_below_weight_floor",
+    "no_uniprot_accession", "failed_mutual_ppi",
 })
 
 
@@ -516,13 +573,26 @@ def classify_miss(
         ``n_protein_entities``        int
         ``has_interacting_ligand``    bool
         ``shared_ligand_entity``      bool  — Step 2 entity-sharing test
+        ``shared_ligand_above_floor`` bool — Step 2 ligand-weight test, on the
+                                              ligand entities shared by two
+                                              proteins (`shared_ligand_weights`)
+        ``shared_ligands``            dict[str, float|None] — those ligands,
+                                              for the detail message
         ``ligand_weights``            list[float]
         ``has_weight_qualifying_pair`` bool — Step 2 protein-weight floor
         ``min_protein_weight``        float — for the detail message only
+        ``has_accession_qualifying_pair`` bool — Step 2 accession requirement
+                                              (from `step2_candidate_ligands`)
         ``mutual_ppi_pairwise``       bool  — Step 2, per-pair (matches Step 2)
         ``mutual_ppi``               bool  — legacy POOLED approximation;
                                               never used for the verdict
-        ``has_bridging_instance``     bool  — Step 4
+        ``has_bridging_instance``     bool  — Step 4, on the Step 2 candidate
+                                              ligands only
+        ``step4_ligands``             list[str] — those candidate ligands (CCD),
+                                              for the detail message
+        ``binding_sites_unanswered``  list[str] — protein entities whose
+                                              binding-sites request was not
+                                              answered with HTTP 200
     require_mutual_ppi
         Whether the build being diagnosed applied Step 2's mutual-PPI
         requirement.  Defaults to ``False`` (v1.2 scope); pass ``True`` to
@@ -581,6 +651,15 @@ def classify_miss(
                 "no ligand entity is annotated against two or more protein "
                 "entities")
 
+    if d.get("shared_ligand_above_floor") is False:
+        shared = d.get("shared_ligands") or {}
+        listed = ", ".join(
+            f"{c} {w:.0f} Da" if isinstance(w, (int, float)) else f"{c} (no weight)"
+            for c, w in sorted(shared.items()))
+        return ("shared_ligand_too_light",
+                f"ligands shared by two protein entities: {listed or 'none named'}; "
+                f"none above {LIGAND_WEIGHT_FLOOR} Da")
+
     weights = d.get("ligand_weights")
     if weights:
         numeric = [w for w in weights if w is not None]
@@ -607,14 +686,28 @@ def classify_miss(
                       f"{PEPTIDE_PARTNER_FLOOR} Da on the other")
         return ("protein_below_weight_floor", f"{detail}; {floor_text}")
 
+    if d.get("has_accession_qualifying_pair") is False:
+        return ("no_uniprot_accession",
+                "every ligand-sharing pair that clears the weight floor has an "
+                "entity without a UniProt accession")
+
     if require_mutual_ppi and d.get("mutual_ppi_pairwise") is False:
         return ("failed_mutual_ppi",
                 "no candidate pair mutually annotates the other (per-pair test)")
 
     # ---- Step 4 -----------------------------------------------------------
     if d.get("has_bridging_instance") is False:
+        ligs = d.get("step4_ligands")
+        on = f" of {', '.join(ligs)}" if ligs else ""
+        unanswered = d.get("binding_sites_unanswered")
+        if unanswered:
+            return ("binding_sites_unanswered",
+                    f"no answer for protein entit"
+                    f"{'y' if len(unanswered) == 1 else 'ies'} "
+                    f"{', '.join(map(str, unanswered))}; no bound molecule{on} "
+                    f"contacts two of the entities that were answered")
         return ("no_bridging_instance",
-                "no boundMoleculeId contacts two distinct protein entities")
+                f"no bound molecule{on} contacts two distinct protein entities")
 
     # ---- nothing left to test --------------------------------------------
     step2_fields = ("shared_ligand_entity", "has_weight_qualifying_pair",
@@ -623,6 +716,11 @@ def classify_miss(
         return ("undiagnosed_step2",
                 "no Step 2 evidence supplied (shared_ligand_entity, "
                 "has_weight_qualifying_pair, mutual_ppi_pairwise all absent)")
+
+    if d.get("has_bridging_instance") is None:
+        return ("undiagnosed_step4",
+                "Step 4 could not be tested: no Step 2 candidate ligand was "
+                "identified, or the binding-sites endpoint gave no answer")
 
     return "unexplained", "no offline check accounts for this miss"
 
@@ -895,6 +993,126 @@ def has_weight_qualifying_pair(
     if not found_pair:
         return None, None
     return any_qualifies, best_min
+
+
+#: Solr's per-entity ligand list, "CCD : name", aligned with `int_lig_entity`.
+INTERACTING_LIGANDS_FIELD = "interacting_ligands"
+
+
+def shared_ligand_weights(
+    entity_docs: Sequence[Mapping],
+    ccd_weights: Mapping[str, float] | None,
+    *,
+    ligand_floor: float = LIGAND_WEIGHT_FLOOR,
+) -> tuple[bool | None, dict[str, float | None]]:
+    """Step 2's ligand-weight test, on the ligands shared by two protein entities.
+
+    Returns ``(verdict, {ccd: weight})``. The verdict is True when a ligand entity
+    shared by two DISTINCT protein entities weighs more than ``ligand_floor``,
+    False when every shared one is at or below it or has no recorded weight
+    (Step 2 reads a missing weight as 0 Da), and None when ``ccd_weights`` is None
+    or no ligand entity is shared, so the verdict belongs elsewhere.
+
+    The entry-wide weight window (`outside_weight_window`) cannot see this case:
+    a 700 Da glue annotated against one protein and a 96 Da sulfate annotated
+    against two pass that window, and Step 2 still has no candidate ligand.
+    """
+    if ccd_weights is None:
+        return None, {}
+    prots = [d for d in entity_docs if is_protein_entity(d)]
+    lig_ccd: dict[str, str] = {}
+    for d in prots:
+        for name, lig in zip(as_list(d.get(INTERACTING_LIGANDS_FIELD)),
+                             as_list(d.get(LIGAND_ENTITY_FIELD))):
+            lig_ccd[str(lig)] = str(name).split(" : ")[0].strip()
+    shared: dict[str, float | None] = {}
+    for lig, ents in shared_ligand_entities(prots).items():
+        if len(set(ents)) < 2:
+            continue
+        ccd = lig_ccd.get(lig, f"entity {lig}")
+        w = pd.to_numeric(ccd_weights.get(ccd), errors="coerce")
+        shared[ccd] = None if pd.isna(w) else float(w)
+    if not shared:
+        return None, {}
+    heavy = any(w is not None and w > ligand_floor for w in shared.values())
+    return heavy, shared
+
+
+def step2_candidate_ligands(
+    entity_docs: Sequence[Mapping],
+    ccd_weights: Mapping[str, float] | None = None,
+    *,
+    anchor_floor: float | None = PROTEIN_ANCHOR_FLOOR,
+    partner_floor: float | None = PEPTIDE_PARTNER_FLOOR,
+    symmetric_floor: float | None = None,
+    require_real_accession: bool = True,
+    ligand_floor: float = LIGAND_WEIGHT_FLOOR,
+) -> tuple[bool | None, set[str]]:
+    """The ligands Step 2 hands to Step 4, and whether the accession test passed.
+
+    Reproduces Step 2's per-pair loop (`_pair_qualifies` in the pipeline): a
+    ligand entity shared by two DISTINCT protein entities, heavier than
+    ``ligand_floor``, for which at least one pair clears the weight floor and,
+    with ``require_real_accession``, has a real UniProt accession on both
+    entities (`partner_scope.entity_accession_status == "ok"`).
+
+    Returns ``(accession_ok, ccds)``:
+
+    * ``accession_ok`` — True when some weight-qualifying pair also passes the
+      accession test; False when weight-qualifying pairs exist and none does;
+      None when no pair clears the weight floor, so the verdict belongs to
+      `has_weight_qualifying_pair`, not here.
+    * ``ccds`` — the CCD codes of the qualifying ligand entities: the values of
+      the pipeline's `valid_shared_ligands`, which are the only ligands Step 4
+      tests for a bridging instance.
+
+    ``ccd_weights`` maps CCD → weight (Solr `compound_id` / `compound_weight`).
+    When given, a ligand with no recorded weight counts as 0 Da and is skipped,
+    as Step 2 does; when None, the ligand-weight test is not applied.
+    """
+    prots = [d for d in entity_docs if is_protein_entity(d)]
+    weights = {str(d.get("entity_id")): entity_weight(d) for d in prots}
+    status = {str(d.get("entity_id")):
+              _pscope.entity_accession_status(d.get("uniprot_accession"))
+              for d in prots}
+
+    lig_ccd: dict[str, str] = {}
+    for d in prots:
+        for name, lig in zip(as_list(d.get(INTERACTING_LIGANDS_FIELD)),
+                             as_list(d.get(LIGAND_ENTITY_FIELD))):
+            lig_ccd[str(lig)] = str(name).split(" : ")[0].strip()
+
+    weight_pair_seen = False
+    accession_ok = False
+    ccds: set[str] = set()
+    for lig, ents in shared_ligand_entities(prots).items():
+        distinct = sorted(set(ents))
+        if len(distinct) < 2:
+            continue
+        ccd = lig_ccd.get(lig)
+        if ccd_weights is not None:
+            w = ccd_weights.get(ccd, 0) if ccd else 0
+            w = pd.to_numeric(w, errors="coerce")
+            if pd.isna(w) or w <= ligand_floor:
+                continue
+        for i, a in enumerate(distinct):
+            for b in distinct[i + 1:]:
+                if not _pscope.pair_weights_qualify(
+                        weights.get(a), weights.get(b),
+                        anchor_floor=anchor_floor,
+                        partner_floor=partner_floor,
+                        symmetric_floor=symmetric_floor):
+                    continue
+                weight_pair_seen = True
+                if require_real_accession and not (
+                        status.get(a) == "ok" and status.get(b) == "ok"):
+                    continue
+                accession_ok = True
+                if ccd:
+                    ccds.add(ccd)
+    if not weight_pair_seen:
+        return None, ccds
+    return accession_ok, ccds
 
 
 def mutual_ppi_pairwise(entity_docs: Sequence[Mapping]) -> bool | None:
