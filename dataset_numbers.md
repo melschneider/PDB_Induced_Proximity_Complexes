@@ -1,28 +1,27 @@
 # ProxiPDB — dataset numbers
 
-**Build of 2026-12-02** · PDB release **2026-12-02** (stamped `2026-02-12`, see below) · built **2026-12-02 (15:48:25 UTC)** ·
+**Build of 2026-12-02** · PDB release **2026-12-02** · retrieved 2026-12-02, stamped **2026-12-03 (14:23:35 UTC)** ·
 `outputs/SNAPSHOT.json`: `n_validated_min1res` 11,121; `min_residue_contacts` 2; `n_validated_minres` 7,822;
 `n_step1_candidates` 75,233; `n_after_metadata_filter` 13,757; subsets built per bound molecule (Step 6.1);
 `proxipdb_version` 1.3.0.
 
-All seven notebooks were re-run on this build on 2026-12-02; every code cell ran and none raised. Every request was
-answered from the network (no release cache existed for the stamped date), so this is a complete, fresh retrieval:
-Step 4 made 49,589 requests, all answered 200; 0 entries unanswered and 0 without a binding-site record.
+The data were retrieved on 2026-12-02 in one complete, fresh retrieval: Step 4 made 49,589 requests, all answered 200;
+0 entries unanswered and 0 without a binding-site record. All seven notebooks were re-run on 2026-12-03 from the release
+cache of that retrieval (Step 4: 13,757 entries served from cache, 0 retrieved); every code cell ran and none raised.
+The re-run changed no count of the funnel, the subsets or the statistics. What it changed: ClassyFire answered 22 of
+the 24 compounds it had left open (§5), which moves the chemical-class tallies but no scope decision, and the
+precision sample was drawn on this build and adjudicated in full under the vocabulary of 2026-12-03 (§13c).
 
-**⚠ The release date in the stamp is wrong.** The settings cell had `PDB_RELEASE_DATE = "2026-02-12"`, a Thursday
-for which no cache existed. The pipeline warned that PDBe serves only its current release (2026-12-02 or later) and
-retrieved everything again, so the data are those of release **2026-12-02** while every cache file and
-`SNAPSHOT.json` carry the label 2026-02-12. `keyword_search_comparison` was pinned to 2026-12-02 and warns about the
-mismatch; `external_validation` prints the wrong label. **To fix:** set `PDB_RELEASE_DATE = "2026-12-02"`, rename the
-release-keyed cache files from `_2026-02-12` to `_2026-12-02`, and re-run the pipeline (served from cache) and the
-snapshot cell. Nothing in the numbers below changes; only the label does. This file names the release 2026-12-02.
+A second re-run on 2026-12-03 (stamp 14:23:35 UTC), again entirely from cache, applied the named-lipid list of
+`assumptions.md` §45: A1JAX and HXG leave the designed scope (2,321 → 2,319) and join the endogenous layer. Every
+scope-dependent number below (§3, §4, §4a, §5, §5a, §6, §14a, §15) is from that run; the funnel, the subsets, the
+mode-of-action entry calls, the statistics of §7 and the precision of §13c did not change. ClassyFire answered the 2
+compounds it had left open.
 
 `pipeline_git_commit` is `988e89ef` with `pipeline_git_dirty: true`: the stamp does not identify the code that ran.
 Commit, then re-run the snapshot cell (`GIT_COMMITS_v1.3.0.md`).
 
-**One known gap of this run:** ClassyFire did not answer for 24 compounds (failures are not cached), and they are
-labelled `unclassified`. The class term of the scope rule cannot fire for them, although the substructure and
-frequency terms still can. Re-running Step 5.6b and Steps 5.6d onwards retries them (§14).
+ClassyFire has an answer for every bridging compound on this run (599 classified, 2,401 not; 0 failed requests).
 
 Every number in this file comes from a notebook's own printed output on this build, unless it is labelled with
 another build. Derived numbers (arithmetic on printed numbers) are marked *derived*. Provisional items are marked
@@ -255,10 +254,10 @@ B2 15, B3 95, G1 231, G2 164, G3 167, secondary/none 6.
 reading covers all 3,000 bridging compounds, including CDL (638 structures, 453 of them with a `bivalent_like`
 molecule), NAG and ATP, so it describes the promiscuous background as much as designed chemistry.
 
-**Restricted to the designed-chemistry scope** (§5, 2,321 CCDs): **459** compounds are assessable, **89 (19.4%)**
-carry more than one label (482 structures) and **62 (13.5%)** carry both decided labels (364 structures). With the
-23 peptides set apart: 61 of 457 (13.3%; 362 structures); restricted to molecules in a modality subset: 60 of 432
-(13.9%; 358). Quote this reading for a statement about designed chemistry. The list is led by BO2 (bortezomib),
+**Restricted to the designed-chemistry scope** (§5, 2,319 CCDs): **457** compounds are assessable, **89 (19.5%)**
+carry more than one label (482 structures) and **62 (13.6%)** carry both decided labels (364 structures). With the
+23 peptides set apart: 61 of 455 (13.4%; 362 structures); restricted to molecules in a modality subset: 60 of 430
+(14.0%; 358). Quote this reading for a statement about designed chemistry. The list is led by BO2 (bortezomib),
 3BV, 04C, G4P (ppGpp), ZNI and F6F. Table: `outputs/ccd_moa_label_conflicts_decided_designed_scope.csv`.
 
 **Against curated labels** (`external_validation` §5):
@@ -313,7 +312,7 @@ the 114,054 bound molecules; the largest groups are chlorophyll a (CLA, 20,507 m
 (BCR, 5,802; 378) and cardiolipin (CDL, 4,068; 648); N-acetylglucosamine (NAG) is spread over more entries than any
 (3,156 molecules in 1,266 entries).
 
-Dominant chemical class of the bridging ligand, by entry: unclassified 6,591, other (classified) 2,129,
+Dominant chemical class of the bridging ligand, by entry: unclassified 6,451, other (classified) 2,269,
 saccharide 1,348, cofactor 812, lipid 241. **Natural-glue candidates** (lipid/cofactor chemistry bridging > 2
 proteins, naive topology): **125 entries** (cofactor 65, lipid 60).
 
@@ -324,18 +323,18 @@ molecule of the entry is of that layer):
 
 | Layer | Entries | % of entries | Only | Molecules | Compounds |
 |---|---|---|---|---|---|
-| designed | 3,529 | 31.7 | 2,577 | 9,732 | 2,321 |
-| endogenous | **5,381** | **48.4** | 3,798 | 80,284 | 531 |
+| designed | 3,514 | 31.6 | 2,575 | 9,682 | 2,319 |
+| endogenous | **5,387** | **48.4** | 3,809 | 80,334 | 533 |
 | additive | 772 | 6.9 | 67 | 4,382 | 48 |
 | recurrent | 3,734 | 33.6 | 2,616 | 19,656 | 100 |
 
-*Derived:* 7,592 entries (68.3%) hold no designed-scope compound (11,121 − 3,529).
+*Derived:* 7,607 entries (68.4%) hold no designed-scope compound (11,121 − 3,514).
 
 Endogenous families (an entry can hold several):
 
 | Family | Compounds | Molecules | Entries | Entries in which it bridges > 2 proteins | Leading compounds (entries) |
 |---|---|---|---|---|---|
-| lipid | 223 | 28,337 | 2,203 | 1,225 | CDL 648, LHG 353, PC1 345, 3PE 327 |
+| lipid | 225 | 28,387 | 2,209 | 1,225 | CDL 648, LHG 353, PC1 345, 3PE 327 |
 | glycan | 52 | 3,868 | 1,536 | 60 | NAG 1,266, MAN 85, FUC 65 |
 | tetrapyrrole | 54 | 33,629 | 1,522 | 641 | CLA 418, HEM 410, HEC 319, BCL 222 |
 | metal cluster | 33 | 2,057 | 1,061 | 1 | SF4 509, FES 226, OEX 140, CLF 101 |
@@ -351,9 +350,10 @@ Mode-of-action call per layer (bound molecules, %; ambiguous / bivalent_like / g
 92.4; endogenous 4.5 / 12.0 / 83.5; additive 1.9 / 2.6 / 95.5; recurrent 1.4 / 0.2 / 98.3.
 
 **Unsigned H-bond asymmetry** |h₁ − h₂|/(h₁ + h₂), one median per compound (103,785 molecules with at least one
-hydrogen bond, 2,943 compounds): designed 2,280 compounds, median 0.667; endogenous 521, median 0.680;
-**r = −0.031, p = 0.26** (Mann–Whitney, the one test). Per molecule (inflated, not quoted): r = 0.132,
-p = 9 × 10⁻¹⁰⁸. Endogenous families (descriptive, not tested): glycan 0.478, lipid 0.600, tetrapyrrole 0.600, metal
+hydrogen bond, 2,943 compounds): designed 2,278 compounds, median 0.667; endogenous 523, median 0.690 (0.691 in the test line, which rounds the
+unrounded median);
+**r = −0.034, p = 0.21** (Mann–Whitney, the one test). Per molecule (inflated, not quoted): r = 0.130,
+p = 2.2 × 10⁻¹⁰⁴. Endogenous families (descriptive, not tested): glycan 0.478, lipid 0.600, tetrapyrrole 0.600, metal
 cluster 0.612, cofactor 0.786, isoprenoid 1.000.
 
 **Natural-product glues** (all in the designed scope): IAC 1 entry (G1, small glue), FSC 17 entries / 31 molecules
@@ -368,16 +368,18 @@ For the molecules flagged in adjudication as peripheral lipids (6jy4 CDL, 8zgt Y
 * The weaker side touches **2–20% of the molecule** for the lipids (`engaged_frac_b`), the same range as designed
   chemistry (median 0.07 for both the designed and the endogenous layer). This descriptor does **not** separate them.
 * The share of the molecule touched by either protein (`union_frac`) does: designed median 0.58 (10th percentile
-  0.26), endogenous 0.23, additive 0.20. The flagged lipids lie at 0.04–0.38, mostly below 0.27, which is typical of
+  0.27), endogenous 0.23, additive 0.20. The flagged lipids lie at 0.04–0.38, mostly below 0.27, which is typical of
   the lipid family (median 0.18), not exceptional within it.
 * The three transfer cases are touched by the second protein at **one ligand atom through one residue** (two of the
   five molecules at three atoms / three residues).
-* **Two of the flagged lipids are in the designed scope:** A1JAX (9qqs; spared by the cyclic-terpenoid refinement of
-  §39, and in the UPS glue set through the MEGF8–MOSMO structures 9qqs, 9qru, 9qs6, 9qsh, 9qty) and HXG (8oyi).
+* **Two of the flagged lipids were in the designed scope on this build:** A1JAX (9qqs; spared by the cyclic-terpenoid
+  refinement of §39, and in the UPS glue set through the MEGF8–MOSMO structures 9qqs, 9qru, 9qs6, 9qsh, 9qty) and HXG
+  (8oyi). The scope rule now excludes both by name (`assumptions.md` §45), and the run of 14:23 UTC counts them in
+  the endogenous layer (lipid family); the numbers of §4a, §5 and §6 are those **after** that change.
 
 ## 5. Designed-chemistry scope (four terms, nine substructure families, with the refinements of §39–§40)
 
-3,000 bridging CCDs → **2,321 in scope (77.4%)**, 679 excluded.
+3,000 bridging CCDs → **2,319 in scope (77.3%)**, 681 excluded.
 
 | Term | Excludes | Note |
 |---|---|---|
@@ -385,17 +387,22 @@ For the molecules flagged in adjudication as peripheral lipids (6jy4 CDL, 8zgt Y
 | frequency (`frequency_in_pdb` > 60) | 227 | 76 also excluded by class; 151 caught only by frequency, all `unclassified` or `other` |
 | substructure (RDKit) | 437 | 302 caught by this term and no other |
 | named steroidal detergents (CCD list) | 5 (AJP, CHD, CPS, DXC, I7Y) | 2 caught by this term and no other |
+| named lipids (CCD list, `assumptions.md` §45) | 2 (A1JAX, HXG) | both caught by this term and no other |
 | exempt from the frequency term | 3 (CFF, MTX, PAR) | named approved drugs |
 | glycosides kept by the glycan family | 3 (AJP, F9R, IZL) | F9R (digitoxin) is in scope |
 
 Substructure families that fired: acyl_lipid 245, glycerolipid 136, polyene 62, prenyl 61, tetrapyrrole 54,
-detergent 41, metal_cluster 33, glycan 7, polyether 3. Excluded compounds by class: unclassified 402, cofactor 92,
-lipid 75, saccharide 57, other (classified) 53.
+detergent 41, metal_cluster 33, glycan 7, polyether 3. Excluded compounds by class: unclassified 395, cofactor 92,
+lipid 75, other (classified) 62, saccharide 57.
 
-⚠ **24 compounds have no ClassyFire answer on this run** (requests failed; labelled `unclassified`).
+**Every compound has a ClassyFire answer on the re-run of 2026-12-03 (16:07)**: the 2 left open earlier were queried
+again and answered.
 
-**Refinements of §39–§40** (Step 5.6b): 4 steroid hormones (ANO, EST, TES, Y4B) and 11 ring-bearing terpenoids
-(9B0, A1AGD, A1JAX, CBO, CW1, CX7, ELJ, ET4, MQ7, SJT, ZEX) are kept out of the lipid class. **Still `lipid` with a
+**Refinements of §39–§40** (Step 5.6b): 4 steroid hormones (ANO, EST, TES, Y4B) and 12 ring-bearing terpenoids
+(5SO, 9B0, A1AGD, A1JAX, CBO, CW1, CX7, ELJ, ET4, MQ7, SJT, ZEX) are kept out of the lipid class; A1JAX is then
+excluded by the named-lipid list, so 11 of the 12 stay in scope. 5SO, the
+fusicoccin-A derivative of 5exa, joined the list because ClassyFire answered for it on the re-run of 2026-12-03
+(class "Prenol lipids / Diterpenoids"); it was in scope before and stays in scope. **Still `lipid` with a
 ring:** 36 compounds (Step 5.6b review list), unchanged in kind: detergents, carotenoids, prenyl quinones, CoA
 thioesters, glycosylglycerols and phosphoinositides, glycosphingolipids (including JTM and JU4), retinal, A1EQ3,
 pregnenolone sulfate (A8W) and digitonin (AJP).
@@ -403,28 +410,29 @@ pregnenolone sulfate (A8W) and digitonin (AJP).
 **Peptide label** (≥ 5 α-amino-acid amide bonds, or ≥ 5 ring amides in a ring of ≥ 12 atoms): **23 compounds**
 (23 in scope; 18 only by the ring criterion), in **25 entries**; cucurbit[8]uril (C8L, 0 α-amino-acid amide bonds) is
 among them (§14). **Macrocycle label** (ring ≥ 12 atoms): 142 compounds (**122 in scope**), **1,246 entries**. The
-compound notebook analyses **2,298 compounds** (2,321 − 23 peptides; 76.6% of all bridging CCDs).
+compound notebook analyses **2,296 compounds** (2,319 − 23 peptides; 76.5% of all bridging CCDs).
 
-**ClassyFire.** 3,000 CCDs with an InChIKey; 2,953 of 2,991 distinct InChIKeys answered from cache, 38 queried, 23
-of those failed. 586 of 3,000 CCDs are classified (19.5%), 2,390 are not, and 24 have no answer. `ligand_class`:
-unclassified 2,297, other (classified) 479, cofactor 92, lipid 75, saccharide 57. PDBe cofactors: 364 CCDs in 27
+**ClassyFire.** 3,000 CCDs with an InChIKey; 2,989 of 2,991 distinct InChIKeys answered from cache, 2 queried, 0
+failed. 599 of 3,000 CCDs are classified (20.0%) and 2,401 are not. `ligand_class`:
+unclassified 2,284, other (classified) 492, cofactor 92, lipid 75, saccharide 57. Against the run of 09:24 one compound
+moved from `unclassified` to `other (classified)`; the class term still excludes 224 compounds. PDBe cofactors: 364 CCDs in 27
 classes.
 
 ### 5a. Registry tier (Step 5.6d, `assumptions.md` §38)
 
-| | Entries | % of all 11,121 | % of the 3,529 designed-scope entries | Compounds |
+| | Entries | % of all 11,121 | % of the 3,514 designed-scope entries | Compounds |
 |---|---|---|---|---|
-| **drug tier** | **843** | 7.6% | 23.9% | 366 |
-| **registry tier** (drug included) | **2,382** | 21.4% | 67.5% | 1,496 |
-| neither | 8,739 | | | 825 in-scope compounds without a tier |
+| **drug tier** | **843** | 7.6% | 24.0% | 366 |
+| **registry tier** (drug included) | **2,366** | 21.3% | 67.3% | 1,494 |
+| neither | 8,755 | | | 825 in-scope compounds without a tier |
 
 Entries in a tier only through a peptide compound: 0 (drug), 2 (registry). Share of compounds linked, designed
-scope (2,321) vs all bridging (3,000): drug 15.8% / 18.3%, registry 64.5% / 63.2%, ChEMBL 41.4% / 38.5%,
+scope (2,319) vs all bridging (3,000): drug 15.8% / 18.3%, registry 64.4% / 63.2%, ChEMBL 41.5% / 38.5%,
 SureChEMBL 49.0% / 50.4%, PubChem 89.2% / 87.3%.
 
 Against the UPS reference set (402 entries): drug tier ∩ UPS **33** (drug only 810, UPS only 369); registry tier
-∩ UPS **249** (registry only 2,133, UPS only 153). *Derived:* 89.5% of the registry tier and 96.1% of the drug
-tier lie outside the reference set. Figure 7A: designed-scope entries 390 inside / 3,139 outside.
+∩ UPS **244** (registry only 2,122, UPS only 158). *Derived:* 89.7% of the registry tier and 96.1% of the drug
+tier lie outside the reference set. Figure 7A: designed-scope entries 385 inside / 3,129 outside (89% outside).
 
 The compounds putting the most entries into the drug tier: F9F (38 entries), T27 (31; rilpivirine), BO2 (29;
 bortezomib), G4P (17; ppGpp), FSC (17; fusicoccin), DCQ (17; decylubiquinone), LOC (13; colchicine), F6F (12),
@@ -436,22 +444,22 @@ designed-scope entries (27 of 40).
 
 | | In scope | Unrestricted |
 |---|---|---|
-| Compounds with physchem data | 2,289 (of 2,298) | 2,966 of 3,000 |
-| Lipinski Ro5 compliant (≥ 3/4) | 1,800 (78.6%) | — |
-| Veber compliant | 1,444 (63.1%) | — |
+| Compounds with physchem data | 2,287 (of 2,296) | 2,966 of 3,000 |
+| Lipinski Ro5 compliant (≥ 3/4) | 1,798 (78.6%) | — |
+| Veber compliant | 1,443 (63.1%) | — |
 
-Scoped medians (2,289 compounds): MW 386 Da, cLogP 2.14, TPSA 87.6 Å², 8 rotatable bonds, Fsp³ 0.36, 2 aromatic
-rings, 1 stereocentre. 120 of the 2,289 points lie outside cLogP −2 to 10 or TPSA 0–400 Å² (9 modality-assigned);
+Scoped medians (2,287 compounds): MW 385 Da, cLogP 2.14, TPSA 87.6 Å², 8 rotatable bonds, Fsp³ 0.36, 2 aromatic
+rings, 1 stereocentre. 120 of the 2,287 points lie outside cLogP −2 to 10 or TPSA 0–400 Å² (9 modality-assigned);
 Figure 6C, drawn from cLogP −4, reports **29 points outside its axes** in its title: quote 29 beside the figure.
-Figure 6A covers 2,232 compounds in 3,369 entries; its legend counts entry–compound pairs per call: `glue_like`
-3,133 (401 above 600 Da), `bivalent_like` 370 (211), `ambiguous` 122 (43).
+Figure 6A covers 2,230 compounds in 3,354 entries; its legend counts entry–compound pairs per call: `glue_like`
+3,117 (401 above 600 Da), `bivalent_like` 370 (211), `ambiguous` 122 (43).
 
-**Per modality (UPS), scoped.** Out of scope: FAR and GRG among the 144 glue compounds; 0YT, 9C1, 9CD, FAR and GER
+**Per modality (UPS), scoped.** Out of scope: A1JAX, FAR and GRG among the 144 glue compounds; 0YT, 9C1, 9CD, FAR and GER
 among the 73 hook compounds; none of the 81 PROTAC compounds.
 
 | Modality (UPS) | Compounds | Scaffolds | Ro5 | Veber | Registered analogue |
 |---|---|---|---|---|---|
-| Molecular glue | 142 | 123 | 77.5% | 62.0% | 47.9% |
+| Molecular glue | 141 | 122 | 77.3% | 61.7% | 47.5% |
 | PROTAC | 81 (80 in the Ro5/Veber table) | 80 | **1.2%** | 6.2% | 9.9% |
 | Molecular hook | 68 | 44 | 60.3% | 47.1% | 67.6% |
 
@@ -459,27 +467,27 @@ among the 73 hook compounds; none of the 81 PROTAC compounds.
 
 | | In scope | Unrestricted |
 |---|---|---|
-| Murcko scaffolds | 1,419 over 3,213 entries | 1,415 over 9,746 entries |
-| Hill q = 1 | 644.6 | |
-| Inverse Simpson (q = 2) | 119.4 | |
+| Murcko scaffolds | 1,419 over 3,208 entries | 1,415 over 9,746 entries |
+| Hill q = 1 | 645.8 | |
+| Inverse Simpson (q = 2) | 119.3 | |
 | Top-scaffold share | 7.9% (benzene, 254 entries) | |
 | Singleton share | 69.3% | |
 | Rarefied richness at n = 150 | 123.3 | |
 
-Entries carrying an in-scope bridging compound: **3,504** in the compound notebook, which sets the peptides apart;
-**3,529** with them (`dataset_analysis`).
+Entries carrying an in-scope bridging compound: **3,489** in the compound notebook, which sets the peptides apart;
+**3,514** with them (`dataset_analysis`).
 
 Per modality (UPS sets, scoped):
 
 | Modality | Entries | Scaffolds | Hill q1 | Rarefied@150 | Top share |
 |---|---|---|---|---|---|
-| Glue | 208 | 123 | 88.4 | 95.7 | 5.8% |
+| Glue | 203 | 122 | 87.9 | 96.8 | 5.9% |
 | PROTAC | 106 | 80 | 65.4 | n/a (n < 150) | 11.3% |
 | Hook | 74 | 44 | 31.3 | n/a (n < 150) | 17.6% |
 
 Fragments: 303 unique named fragments overall; 2,586 Murcko scaffolds over all compounds. External-database links:
-**2,102 of 2,298** in-scope compounds have cross-links (PubChem 89.1%, SureChEMBL 49.5%, ChEMBL 41.9%, Probes And
-Drugs 33.9%, MolPort 25.7%, BindingDB 24.6%, DrugBank 15.6%, ClinicalTrials 6.9%, DrugCentral 4.4%).
+**2,100 of 2,296** in-scope compounds have cross-links (PubChem 89.1%, SureChEMBL 49.4%, ChEMBL 41.9%, Probes And
+Drugs 33.9%, MolPort 25.7%, BindingDB 24.7%, DrugBank 15.6%, ClinicalTrials 6.9%, DrugCentral 4.4%).
 
 ### PDBe compound-endpoint coverage
 
@@ -733,27 +741,51 @@ UPS PROTAC 0.745, bivalent broad 0.182, glue broad 0.040, hook broad 0.038, hook
 Per keyword: glue vs UPS glue 0.359, protac vs UPS PROTAC 0.519. False negatives: 10,786 of 11,121, all wording false
 negatives. This benchmark is **not independent of the method under test**; §13a is the one to lead with.
 
-### 13c. Precision — adjudicated on the build of 2026-11-30 ⚠
+### 13c. Precision — adjudicated on this build, vocabulary of 2026-12-03
 
-The worklist in `outputs/` was drawn on the **build of 2026-11-30** (PDB release 2026-11-18; seed 20261019, 25 per
-stratum over broad_only 10,654, glue 209, protac 108, hook 84) and adjudicated by hand; **98 of 100 rows are
-complete** (2 in broad_only blank). The cell does not redraw it, and warns that it belongs to another build: on this
-build the strata hold 10,719 / 212 / 84 / 106 entries, and 22 of the 25 PROTAC rows are still in their stratum. Quote
-the figures as "on the build the sample was drawn from".
+The worklist was drawn on **this build** (seed 20261019, equal allocation, 25 entries per stratum over broad_only
+10,719, glue 212, protac 106 and hook 84; all 100 still in their stratum) and **all 100 rows are adjudicated** by one
+curator under the adjudication vocabulary of 2026-12-03 (`assumptions.md` §29c, §29h): each row judged first for the
+interaction, then for whether the association depends on the ligand. The scoring cell reports no inconsistency between
+verdicts and their qualifiers. Results: `outputs/precision_audit_results.csv`.
 
-| Stratum | Population | n | Structural precision (95% CI) | Induced-proximity precision (95% CI) |
+| Stratum | Population | Structural (95% CI) | Induced proximity (95% CI) | Designed (95% CI) |
 |---|---|---|---|---|
-| broad_only | 10,654 | 23 | 72.7% [0.52, 0.87] (16 TP, 6 FP, 1 unsure) | 40.9% [0.23, 0.61] (9 TP, 13 FP, 1 unsure) |
-| glue | 209 | 25 | 100.0% [0.87, 1.00] | 92.0% [0.75, 0.98] |
-| protac | 108 | 25 | 100.0% [0.87, 1.00] | 100.0% [0.87, 1.00] |
-| hook | 84 | 25 | 91.7% [0.74, 0.98] (22 TP, 2 FP, 1 unsure) | 91.7% [0.74, 0.98] |
-| **Overall (population-weighted)** | | 98 | **73.7%** (worst case 70.6%) | **42.8%** (worst case 41.1%) |
+| broad_only | 10,719 | 82.6% [0.63, 0.93] (19 TP, 4 FP, 2 unsure) | 21.7% [0.10, 0.42] (5 TP, 18 FP) | 0.0% [0.00, 0.14] (0 TP, 23 FP) |
+| glue | 212 | 100.0% [0.86, 1.00] (23 TP, 0 FP, 2 unsure) | 82.6% [0.63, 0.93] (19 TP, 4 FP) | 78.3% [0.58, 0.90] (18 TP, 5 FP) |
+| protac | 106 | 100.0% [0.87, 1.00] (25 TP) | 100.0% [0.87, 1.00] | 100.0% [0.87, 1.00] |
+| hook | 84 | 91.3% [0.73, 0.98] (21 TP, 2 FP, 2 unsure) | 65.2% [0.45, 0.81] (15 TP, 8 FP) | 65.2% [0.45, 0.81] |
+| **Overall (population-weighted)** | | **83.2%** (worst case 76.6%) | **24.0%** (worst case 22.1%) | **2.9%** (worst case 2.8%) |
 
-False positives by reason: structural — single_protein_pocket 4, other 4; induced proximity — cofactor_ride_along 9,
-single_protein_pocket 4, other 4. Under the structural reading the 9 `cofactor_ride_along` rows count as true
-positives. The modality strata carry the claims about designed chemistry; the broad set is where the structural
-definition admits background. The earlier sample (v1.1 build, 100 rows) gave 91.9% structural and 11.8%
-induced-proximity precision; that remains a statement about that build.
+The worst case counts each of the 6 `unsure` rows (2 each in broad_only, glue and hook) as a false positive.
+
+**True positives by `bridge_class`:** 58 designed (glue 18, hook 15, PROTAC 25), 6 natural glues (broad_only 5,
+glue 1).
+
+**False positives by reason** (induced-proximity reading, 30 rows): `cofactor_ride_along` 12, `catalytic_cosubstrate`
+6, `constitutive_complex_ligand` 4, `single_protein_pocket` 3, `crystallisation_additive` 2, `homodimer_only` 2,
+`other` 1. The first, second, third and fifth are role reasons: 24 rows in which the ligand does bridge two proteins,
+which the structural reading counts as true positives. *Derived* (structural minus induced-proximity true positives
+per stratum): 14 of the 24 are in broad_only, 4 in glue and 6 in hook. The notebook does not print the reasons per
+stratum; `outputs/precision_audit_worklist.csv` holds them. Structural false positives: `single_protein_pocket` 3,
+`homodimer_only` 2 (a documented scope choice, §17b), `other` 1. **Unsure** rows: `role_unclear` 5, unspecified 1.
+
+**How to read the three figures.**
+* The pipeline's structural claim — one ligand copy bridges two distinct proteins — holds for 83.2% of entries, and
+  for 91–100% in the modality subsets.
+* Induced proximity, designed or natural, holds for 24.0% of the database, because in the broad set (96% of the
+  entries, *derived*) 14 of 25 sampled bridges are by a ligand the association does not depend on. The modality
+  subsets are the resource for induced-proximity work: PROTAC 100%, glue 82.6%, hook 65.2%.
+* The designed reading isolates designed chemistry that induces proximity. Its overall figure (2.9%) is a property of
+  the whole database, not of a subset; in broad_only the 5 induced-proximity bridges are all natural glues.
+* In the hook stratum 6 of the 8 induced-proximity false positives, and in the glue stratum all 4, are role reasons
+  (*derived*): the ligand bridges, but the association does not depend on it. One glue-stratum true positive is a
+  natural glue.
+
+**Against the previous samples.** The sample of the build of 2026-11-30 (98 of 100 rows, earlier vocabulary) gave
+73.7% structural and 42.8% induced-proximity precision; the v1.1 sample gave 91.9% and 11.8%. These are different
+draws from different builds scored under a different vocabulary, so the change is not attributable to any one cause;
+quote the figures of this section.
 
 ---
 
@@ -761,12 +793,12 @@ induced-proximity precision; that remains a statement about that build.
 
 | Item | Status | What to do |
 |---|---|---|
-| Release label (header) | data of release 2026-12-02, stamped `2026-02-12`; the title of Figure 1A prints "PDB release 2026-02-12" | set `PDB_RELEASE_DATE = "2026-12-02"`, rename the caches, re-run from cache, the snapshot cell and `dataset_analysis` (Figure 1) |
 | Figure 10C legend | prints "no uniprot accession" in lower case | cosmetic; capitalise UniProt in the label map of the Figure 10 cell |
-| Snapshot commit (header) | `pipeline_git_dirty: true` | commit, then re-run the snapshot cell |
-| Precision (§13c) | adjudicated on the build of 2026-11-30, 98 of 100 rows | finish the 2 rows; quote as a property of that build, or redraw on this one |
-| A1JAX and HXG (§4b) | flagged in adjudication as peripheral lipids, both in the designed scope; A1JAX is in the UPS glue set (MEGF8–MOSMO, 5 entries) and tops the druggability ranking | identify A1JAX and HXG in the CCD; if they are a detergent aglycone or a short-chain phospholipid, add them to the scope rule |
-| Peripheral lipids and catalytic transfer (§4b) | no contact descriptor separates the flagged lipids from the lipid family; the transfer cases touch the second protein at one atom | report as a limit of a structural definition; add an adjudication category for co-substrates at catalytic interfaces |
+| Snapshot commit (header) | `pipeline_git_dirty: true` | commit, then re-run the pipeline with `jupyter nbconvert --execute … --output-dir` so that no tracked notebook is saved during the run (`DEPOSIT_AND_PREPRINT.md` step 2) |
+| Bound-molecule calls between runs | on the same data, three runs give 10,320 / 4,214 (2026-12-02), 10,322 / 4,212 (2026-12-03, 09:24 UTC) and 10,321 / 4,213 (2026-12-03, 14:23 UTC) molecules `bivalent_like` / `ambiguous` (`dataset_analysis` §2b; glue_like 99,520 each time); entry-level calls and every subset are unchanged. The re-run returns contact lists in a different order, the likely source | compare `bound_molecule_moa` of the runs to find the molecules that change; if the call depends on list order for molecules contacting more than two proteins, make it order-independent |
+| Precision (§13c) | drawn on this build, 100 of 100 rows adjudicated by one curator, vocabulary of 2026-12-03 | a second curator on the same worklist gives an inter-curator agreement; no figure of it exists |
+| A1JAX and HXG (§4b) | identified on 2026-12-03 (a steroidal lipid; 1,2-dihexanoyl-sn-glycero-3-phosphocholine) and excluded by `NAMED_LIPIDS` (`assumptions.md` §45); applied in the run of 14:23 UTC: 2,319 compounds in scope, as expected | **done** |
+| Peripheral lipids and catalytic transfer (§4b) | no contact descriptor separates the flagged lipids from the lipid family; the transfer cases touch the second protein at one atom | report as a limit of a structural definition; the adjudication now records them (`cofactor_ride_along`, `catalytic_cosubstrate`; §13c) |
 | UPS definition (§0c) | decided: "ubiquitin-pathway-annotated" throughout | keep the wording consistent |
 | Macrocyclic natural glues (§14a) | 8 of 22 rapamycin/FK506 bound molecules called `bivalent_like`, 4 `ambiguous` | report as a known limit of the call |
 | Auxin / TIR1 (§14a) | 3 of the 5 structures validated, all `glue_like` | why 2p1m and 2p1p left the build is not printed |
@@ -774,7 +806,7 @@ induced-proximity precision; that remains a statement about that build.
 | H-bond asymmetry glue vs hook (§7.3) | p_adj 0.0501 | report as null |
 | 8 persistent `interactions` failures (§6) | unresolved | coverage for that endpoint is a lower bound |
 | Two accessions with no UniProt sequence (I7MLU7, Q239R1) | unresolved | unavailable in the numbering audit |
-| ClassyFire (§5) | 24 compounds without an answer | re-run Step 5.6b and everything downstream |
+| ClassyFire (§5) | every compound answered on the run of 14:23 UTC (599 classified, 2,401 not) | none |
 | Macrocycle entries (§1, §5) | 1,246 entries against 784 on 2026-11-30, with 142 against 138 compounds | compare the `macrocycle_ligand_ccds` of the two builds |
 | Peptide label (§5) | cucurbit[8]uril (C8L) is labelled a peptide by the ring-amide criterion (urea bonds) | exclude N–C(=O)–N from the ring-amide count |
 | Scope judgment call (§5) | A8W (pregnenolone sulfate) stays `lipid` | confirm |
@@ -800,8 +832,8 @@ pharmacology. The protein-side search finds 96 entries with an immunophilin, 26 
 both; beside the four CCDs they hold KXX (7u0t), XYU (8er6, 8era), XZ3 (8er7) and 0AN (8ppz). Cyclosporin is not in
 the build (deposited as a peptide polymer).
 
-**2. Same-compound labels in the designed scope:** 62 of 459 (13.5%; 364 structures); peptides apart 61 of 457
-(13.3%); modality-subset molecules 60 of 432 (13.9%). Over all bridging compounds 256 of 908 (28.2%).
+**2. Same-compound labels in the designed scope:** 62 of 457 (13.6%; 364 structures); peptides apart 61 of 455
+(13.4%); modality-subset molecules 60 of 430 (14.0%). Over all bridging compounds 256 of 908 (28.2%).
 
 **3. Auxin / TIR1.** All five TIR1–auxin structures 2p1m–2p1q are Step 1 candidates. **Three are in the build** —
 2p1n (CFA, 2,4-D), 2p1o (NLA) and 2p1q (IAC) — each with TIR1_ARATH and IAA7_ARATH, each bound molecule `glue_like`
@@ -826,10 +858,10 @@ by rule G1, each in `small_glues`. 2p1m and 2p1p left at a later stage.
 | Large glues (broad / UPS) | — | 853 / 46 | 856 / 45 | 915 / 45 | **930 / 47** |
 | Bivalent (broad) | — | 437 | 440 | 454 | **457** |
 | `bivalent_like` entries | — | 562 | 572 | 598 | **583** |
-| CCDs in designed scope | 1,952 (80.5%) | 2,362 (80.3%) | 2,296 (78.2%) | 2,311 (77.6%) | **2,321 (77.4%)** |
-| Same-compound conflicts, designed scope | — | not run | 61 of 456 (13.4%) | 62 of 459 (13.5%) | 62 of 459 (13.5%) |
+| CCDs in designed scope | 1,952 (80.5%) | 2,362 (80.3%) | 2,296 (78.2%) | 2,311 (77.6%) | **2,319 (77.3%)** |
+| Same-compound conflicts, designed scope | — | not run | 61 of 456 (13.4%) | 62 of 459 (13.5%) | **62 of 457 (13.6%)** |
 | Topology, two-partner (corrected) | 3,176 (38.6%) | 4,065 (37.7%) | 4,076 (37.6%) | 4,199 (38.0%) | **4,209 (37.8%)** |
-| Glue Ro5 (UPS, scoped) | 82.5% | 79.4% | 79.6% | 79.6% | **77.5%** |
+| Glue Ro5 (UPS, scoped) | 82.5% | 79.4% | 79.6% | 79.6% | **77.3%** |
 | PROTAC Ro5 | 2.4% | 1.2% | 1.2% | 1.2% | 1.2% |
 | Median resolution | 2.74 Å | 2.80 Å | 2.80 Å | 2.79 Å | 2.79 Å |
 | Direct-contact share (default cut) | 59.3% | 58.6% | 58.9% | 58.9% | **58.7%** |
@@ -839,11 +871,12 @@ by rule G1, each in `small_glues`. 2p1m and 2p1p left at a later stage.
 | Interface area PROTAC vs hook | null | p_adj 0.0071 | 0.0071 | 0.0071 | **0.0076** |
 | E3 landscape rows | 390 | 463 | 463 | 463 | **464** |
 | 3D accessible / near-interface median | 22.2 / 5.7 Å | 21.4 / 5.8 Å | 21.4 / 5.8 Å | 21.4 / 5.8 Å | **21.6 / 5.6 Å** |
-| Endogenous-layer entries | — | — | — | — | **5,381 (48.4%)** |
-| Precision, structural / induced proximity | 91.9% / 11.8% (v1.1 sample) | — | — | **73.7% / 42.8%** (sample of this build, 98/100) | — |
-| Tests | 157 | 463 | 603 | 644 | **662** |
+| Endogenous-layer entries | — | — | — | — | **5,387 (48.4%)** |
+| Precision, structural / induced proximity | 91.9% / 11.8% (v1.1 sample) | — | — | 73.7% / 42.8% (sample of that build, 98/100, earlier vocabulary) | **83.2% / 24.0%** (sample of this build, 100/100, vocabulary of 2026-12-03; designed 2.9%) |
+| Tests | 157 | 463 | 603 | 644 | **847** collected (2026-12-04, three stale test files updated) |
 
-The headline for the manuscript, true on 2026-12-02: **the build moved by two PDB releases, and nothing in the
-analysis changed**. Every statistical result keeps its direction and its significance, every modality definition is
+The headline for the manuscript, true on 2026-12-03: **the build moved by two PDB releases, and nothing in the
+analysis changed**; the precision figures changed because a new sample was drawn and judged under a stricter rule, and the designed
+scope lost two peripheral lipids named in adjudication (2,321 → 2,319). Every statistical result keeps its direction and its significance, every modality definition is
 unchanged, and the two things that still decide what the numbers mean are the per-bound-molecule unit (§0d) and the
 breadth of the UPS annotation (§0c).

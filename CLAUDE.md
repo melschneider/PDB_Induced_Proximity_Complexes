@@ -121,7 +121,7 @@ different.
 │   │                                                      #   compound_annotation_cache, ccd_bond_graph_cache) — see Pipeline settings
 │   ├── uniprot_numbering_audit.csv                        # Numbering validation panel (5.6c)
 │   ├── binding_site_clustered_statistics.csv              # Every clustered comparison (new)
-│   ├── external_validation_recall.csv                     # Per-source gold-standard recall (new)
+│   ├── external_validation_miss_summary.csv               # Outcome counts by class and stage
 │   ├── external_validation_miss_analysis.csv                     # Per-miss diagnosis (new)
 │   ├── exclusion_zone_validation_3d.csv                   # 3D Cα validation of EXCLUSION_BUFFER
 │   ├── SNAPSHOT.json                                      # Build provenance + entry counts
@@ -182,7 +182,7 @@ The pipeline runs as a 6-step process inside the main notebook:
 | 5.6 | Small molecule compound annotation (6 lookup tables), via `scripts/compound_cache.py` |
 | 5.6b | Ligand chemical class annotation (ClassyFire + PDBe cofactors + `compound_type`) |
 | 5.6c | Residue-numbering bridge — construct→UniProt maps; the only place canonical sequences are fetched. **Also writes `residues_involvement_uniprot` onto `df_final`** so both frames ship (`assumptions.md` §25d) |
-| 5.6d | Designed-chemistry scope per bridging CCD — `ligand_class` ∪ `frequency_in_pdb > 60` ∪ substructure families ∪ named detergents, with three refinements that keep real drugs (`assumptions.md` §40), applied once so the compound and dataset notebooks cannot disagree; also labels `registry_tier` per compound and per entry, and writes the entry labels `peptide_ligand`, `macrocycle_ligand` and `has_peptide_partner` (a partner of 300–2,000 Da) into `df_final_all` |
+| 5.6d | Designed-chemistry scope per bridging CCD — `ligand_class` ∪ `frequency_in_pdb > 60` ∪ substructure families ∪ named detergents ∪ named lipids (A1JAX, HXG; `assumptions.md` §45), with three refinements that keep real drugs (`assumptions.md` §40), applied once so the compound and dataset notebooks cannot disagree; also labels `registry_tier` per compound and per entry, and writes the entry labels `peptide_ligand`, `macrocycle_ligand` and `has_peptide_partner` (a partner of 300–2,000 Da) into `df_final_all` |
 | 5.7 | PDBe PISA protein–protein interface (optional, separate file) |
 | 5.8 | Evolutionary conservation — protein–ligand and optional protein–protein layers |
 
@@ -298,7 +298,7 @@ PDBe recomputes the mutual-PPI and interaction annotations Step 2 reads. So:
 
 ## Validation: what the numbers actually are
 
-*Recall on the build of 2026-12-02 is 362/483 = 0.749 (`dataset_numbers.md` §13a). The precision worklist in `outputs/` was drawn on the build of 2026-11-30 and 98 of its 100 rows are adjudicated: structural 73.7%, induced-proximity 42.8% overall (population-weighted); broad set 72.7% / 40.9%; glue 100% / 92.0%; PROTAC 100% / 100%; hook 91.7% / 91.7% (§13c). The table below is the earlier sample, drawn from a v1.1 build; it describes that build only.*
+*Recall on the build of 2026-12-02 is 362/483 = 0.749 (`dataset_numbers.md` §13a). The precision worklist in `outputs/` was drawn on the build of 2026-12-02 and all 100 rows are adjudicated under the vocabulary of 2026-12-03: structural 83.2%, induced-proximity 24.0%, designed 2.9% overall (population-weighted); broad set 82.6% / 21.7% / 0%; glue 100% / 82.6% / 78.3%; PROTAC 100% / 100% / 100%; hook 91.3% / 65.2% / 65.2% (§13c). The table below is the earlier sample, drawn from a v1.1 build; it describes that build only.*
 
 Two results constrain what may be claimed, and both are easy to state wrongly.
 
@@ -318,7 +318,18 @@ than a promiscuous cofactor riding along. The whole gap is the cofactor backgrou
 — **21 of the 25 false positives are `cofactor_ride_along`**, 20 of them in the broad set. The modality subsets are
 87–100% under either reading, so this is a property of the master table, not of the validation step.
 Select the reading with `precision_audit.score_precision(worklist, scope=…)`; it reclassifies on a
-copy, never the caller's frame. Read the worklist back with `read_worklist()` — Excel writes cp1252
+copy, never the caller's frame.
+
+**Adjudication vocabulary of 2026-12-03 (`assumptions.md` §29c, §29h).** Judge the interaction first, then whether
+the association depends on the ligand, the same test for designed and natural ligands: a promiscuous molecule can be a
+natural glue, and a designed drug can sit in a complex that forms without it. `true_positive` carries `bridge_class`
+(`designed`, `natural_glue`); `false_positive` carries `fp_reason`, where `cofactor_ride_along` (an endogenous molecule
+in a constitutive complex), `constitutive_complex_ligand` (a designed ligand in one, e.g. at the tubulin or RabGGTase
+interface), `crystallisation_additive` and `catalytic_cosubstrate` are role reasons that the structural reading counts
+as true positives; `unsure` may carry `unsure_reason` (`partner_not_resolved`, `role_unclear`). Three
+readings: `structural`, `induced_proximity` (default; every true positive), `designed` (a natural glue counts
+against). The sample of the build of 2026-12-02 is the first scored under it; the earlier figures (73.7% / 42.8%,
+91.9% / 11.8%) were scored under the earlier vocabulary. Read the worklist back with `read_worklist()` — Excel writes cp1252
 and one smart quote makes the file undecodable as UTF-8.
 
 **The PISA mechanism call is decided by the p-value cut, not by the area floor.** `mechanism_sensitivity()` showed the
@@ -361,7 +372,7 @@ In the analysis notebooks the modality **Molecular Glue** is the union of the sm
 | `scripts/pdbe_pisa_data_retrieval.py` | Fetches PISA interface data (compact dict-based schema) |
 | `scripts/pdbe_conservation_data_retrieval.py` | Fetches evolutionary conservation from PDBe |
 | `scripts/cluster_stats.py` | The independent unit and every statistical test in the project |
-| `scripts/designed_chemistry.py` | The designed-chemistry scope rule: class, frequency, substructure, named detergents |
+| `scripts/designed_chemistry.py` | The designed-chemistry scope rule: class, frequency, substructure, named detergents and named lipids |
 | `scripts/gold_standard.py` | External benchmark loading, scoring and miss classification |
 | `scripts/compound_cache.py` | Stable compound-endpoint retrieval with a persistent cache |
 | `scripts/ligand_weights.py` | Step 2 weight fallback for shared ligands absent from the index's `compound_id` list (`assumptions.md` §41) |
@@ -464,6 +475,8 @@ uv run pytest tests/ -v
 | `test_pisa_logic.py` | 14 | PISA response parsing, role resolution |
 | `test_notebook_helpers.py` | 13 | The pruning contract and its invariants |
 | `test_precision_audit.py` | 12 | Stratification, Wilson at the extremes, both scopes, encodings |
+| `test_named_lipids.py` | 7 | The named-lipid list (A1JAX, HXG): verdict, reason, rule string, report, disabling it, and the endogenous-lipid layer (`assumptions.md` §45) |
+| `test_precision_audit_vocabulary.py` | 23 | The vocabulary of 2026-12-03: `bridge_class`, the role reasons as structural true positives, the three readings, the consistency checks, upgrading an old worklist, the instructions file |
 | `test_compound_cache.py` | 11 | Status vs absence, retry sweep, cache fallback |
 | `test_uniprot_frame_upstream.py` | 11 | The upstream UniProt frame and its empty-list contract |
 | `test_conservation.py` | 10 | Conservation response parsing and the computation |
@@ -521,10 +534,10 @@ See `assumptions.md` §12 for the complete inventory.
 | `uniprot_entry_names.pkl` | UniProt accession → entry name (Step 5.3); not tied to a PDB release |
 | `accessible_ubi_sites.csv` | Per-target accessible ubiquitination sites |
 | `binding_site_clustered_statistics.csv` | Every clustered comparison in `binding_site_analysis`, for the manuscript statistics table |
-| `external_validation_recall.csv` | Per-source recall against the external gold standards |
+| `external_validation_miss_summary.csv` | Outcome counts by class and pipeline stage over all curated structures (`recovered` = recall numerator) |
 | `external_validation_miss_analysis.csv` | Per-miss diagnosis (entity counts, interacting ligand, mutual PPI) |
 | `precision_audit_worklist.csv` | The stratified sample, with the curator's verdicts — read back with `read_worklist()` |
-| `precision_audit_results.csv` | Scored precision per stratum, **both scopes**, with Wilson intervals |
+| `precision_audit_results.csv` | Scored precision per stratum and reading (`structural`, `induced_proximity`, `designed`), with Wilson intervals and the vocabulary version |
 | `pisa_threshold_sensitivity.csv` | Mechanism call across the threshold grid |
 | `SNAPSHOT.json` | Build provenance — the authoritative entry counts for a build |
 | `uniprot_numbering_cache.pkl` | UniProt sequences + construct→UniProt maps (Step 5.6c; read-only downstream) |

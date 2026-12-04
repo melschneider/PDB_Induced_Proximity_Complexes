@@ -116,6 +116,7 @@ excluded  ⟸  ligand_class ∈ {cofactor, lipid, saccharide}
                                         detergent, metal_cluster, tetrapyrrole}
                  (a glycoside of a ring-bearing aglycone of ≥ 20 heavy atoms is not a glycan)
           ∪  ccd_code ∈ NAMED_DETERGENTS   (CHAPS, cholate, deoxycholate, GDN, digitonin: steroidal, no hydrocarbon tail)
+          ∪  ccd_code ∈ NAMED_LIPIDS       (A1JAX, HXG: peripheral lipids found in adjudication; assumptions.md §45)
 ```
 
 **The three refinements keep real drugs, not more noise.** Each was measured against the whole build before it went
@@ -300,10 +301,29 @@ disagree sharply:
 The entire gap is the cofactor background in the broad set: **21 of the 25 false positives are `cofactor_ride_along`**, 20 of them in the broad set. Select the reading with `score_precision(worklist, scope=…)`;
 `"induced_proximity"` is the default and reclassifies on a copy, never on the caller's frame.
 
+**Adjudication rule (vocabulary of 2026-12-03).** The resource includes natural glues, so a promiscuous molecule
+does not decide a verdict, and a designed drug can sit in a complex that forms without it. Each row is judged in two
+steps: first the interaction (does one ligand copy bridge two distinct proteins at a real interface? if not, a
+structural `fp_reason`), then whether the association depends on the ligand, the same test for designed and natural
+ligands. If it does, the row is a `true_positive` with `bridge_class` `designed` or `natural_glue`. In a
+constitutive complex (one that forms stably without the ligand) a designed ligand is `constitutive_complex_ligand`
+(an inhibitor at the tubulin or RabGGTase interface) and an endogenous one `cofactor_ride_along`; a non-peptide
+additive is `crystallisation_additive`, a co-substrate at a catalytic interface `catalytic_cosubstrate`. Rows not
+settled are `unsure`, with `unsure_reason` `role_unclear` or `partner_not_resolved`. The four role reasons count as
+true positives under the structural reading. A third reading, `scope="designed"`, counts a natural glue against
+designed chemistry, so the natural-glue share is measured as the gap between it and the induced-proximity reading.
+`external_validation` §9 prints all three, writes them with the vocabulary version into
+`precision_audit_results.csv`, adds the new columns empty to a worklist of the earlier vocabulary (keeping a copy of
+it) and lists the rows still to revisit (`assumptions.md` §29c, §29h). The figures above were scored under the earlier
+vocabulary. **On the build of 2026-12-02, under the new one** (100 rows): structural 83.2%, induced-proximity 24.0%,
+designed 2.9%; modality subsets 91–100% structural and 65–100% induced-proximity; 24 of the 30 induced-proximity false
+positives are bridges by a ligand the association does not depend on (`dataset_numbers.md` §13c).
+
 Two things to carry into any re-audit. The **modality subsets are 87–100% under either reading**, so
 the scope question is a property of the master table, not of the pipeline's validation step. And 8
 of the 9 hook "unsure" verdicts carry the note *"majority of partner not resolved"* — a systematic
-property of the covalent-hook set, not curator hesitancy, and worth a stratum of its own next time.
+property of the covalent-hook set, not curator hesitancy; it is now recorded as `unsure_reason`
+`partner_not_resolved` and counted in the report.
 
 The worklist is read back with `read_worklist()`, which tries utf-8 → utf-8-sig → cp1252 →
 latin-1 and prints which encoding worked. Excel writes cp1252 on a Windows machine, and one smart
@@ -453,10 +473,11 @@ canonical sequence. A count is not a position, so `residue_count` keeps its name
 - **A diagnostic that depends on a stage must know whether the stage was reached.**
   `has_weight_qualifying_pair` is `None` when no ligand-sharing protein pair exists; treating `None`
   as `False` reported absent evidence for questions never asked.
-- **A precision worklist belongs to one build.** The current worklist was drawn on the build of 2026-11-30 and
-  adjudicated (98 of 100 rows: 73.7% structural, 42.8% induced-proximity overall); the cell refuses to redraw it and
-  says so when it is scored against a later build. The v1.1 figures (91.9%, 11.8%) describe that build. Quote each
-  with its build.
+- **A precision worklist belongs to one build.** The current worklist was drawn on the build of 2026-12-02 and fully
+  adjudicated under the vocabulary of 2026-12-03 (100 rows: 83.2% structural, 24.0% induced-proximity, 2.9% designed,
+  population-weighted); the cell refuses to redraw it and says so when it is scored against a later build. The
+  earlier samples (build of 2026-11-30: 73.7% / 42.8%; v1.1: 91.9% / 11.8%) describe their builds and were scored
+  under the earlier vocabulary. Quote each with its build and its vocabulary.
 - **Hard-coded statistics in notebook prose drift.** After a rescope, the v1.1 claims "area is null"
   and "H-bond asymmetry is the only surviving difference" remained in markdown and in figure titles,
   contradicting the printed tables. Titles and annotations that state a verdict are computed from the
@@ -543,7 +564,7 @@ The order matters, and two of these have gone wrong before.
   release's files stay on disk and are not read. `FORCE_REFETCH = True` retrieves everything again.
   **Read the first line the cell prints.** It warns when the date is not a Wednesday and when no cache exists
   for it; PDBe serves only its current release, so a mistyped date retrieves the current data and labels them
-  with the wrong release (the build of 2026-12-02 ran with `2026-02-12`). If that happens, rename the
+  with the wrong release. If that happens, rename the
   release-keyed cache files to the correct date and re-run from cache; the numbers do not change.
 - **Keep** `outputs/compound_annotation_cache_<release>.pkl`. It is what protects compound coverage from
   a transient network failure, and deleting it is how a build ends up at 70% coverage for no reason

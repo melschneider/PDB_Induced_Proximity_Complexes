@@ -11,8 +11,6 @@ protein entities. That is the test metadata alone cannot make.
 **Current build:** v1.3.0 (the unreleased changes of `CHANGELOG.md`) · PDB release 2026-12-02, built
 2026-12-02 · **11,121 validated entries** (7,822 with ≥ 2 contact residues per protein) · 114,054 bound
 molecules · 3,000 bridging compounds. Authoritative counts for any build are in `outputs/SNAPSHOT.json`.
-(The stamp of this build carries the release label `2026-02-12`, a typing error in the settings cell; the
-data are those of release 2026-12-02 — see `dataset_numbers.md`.)
 
 Two of the unreleased changes move the build, so a build made before 2026-11-30 is not comparable entry for
 entry:
@@ -166,15 +164,18 @@ These are the ones that change how a number should be read. The full technical r
 
 **1. Membership is structural, so the database is broader than targeted degradation.**
 Once compounds found in more than 60 PDB entries are set aside, 56.5% of entries retain no bridging molecule
-at all, and 68.3% hold no compound of the designed scope. Endogenous molecules — lipids, glycans, tetrapyrroles,
+at all, and 68.4% hold no compound of the designed scope. Endogenous molecules — lipids, glycans, tetrapyrroles,
 metal clusters, carotenoids, cofactors — bridge proteins in 48.4% of entries (`assumptions.md` §43); not every such
 bridge is induced proximity (peripheral membrane lipids and co-substrates at catalytic interfaces are among them).
 The designed, UPS-associated core is 402 entries (build of 2026-12-02); because the UPS annotation also admits
 non-E3 proteins (KRAS, PIN1, prenyltransferase), 67 of 217 glue, 60 of 84 hook and 33 of 106 bivalent UPS entries
 rest only on such a protein, so read "UPS" as *ubiquitin-pathway-annotated*, not as *E3 ligase*. A hand-adjudicated
-sample (drawn from the build of 2026-11-30; 98 of 100 rows) puts structural precision at **73.7%** and
-induced-proximity precision at **42.8%** overall, population-weighted, with the broad set at 72.7% and 40.9% and the
-modality subsets at 92–100% under either reading. Use the modality subsets for degrader work, not the master table.
+sample of 100 entries of this build, population-weighted, puts **structural precision** (one ligand copy bridges two
+distinct proteins) at **83.2%** and **induced-proximity precision** (the association depends on the ligand, designed
+or natural) at **24.0%**. The gap is the broad set (21.7% induced proximity); the modality subsets reach 100%
+(PROTAC), 82.6% (glue) and 65.2% (hook). Each row is judged first for the interaction, then for whether the
+association depends on the ligand (`assumptions.md` §29c; `dataset_numbers.md` §13c).
+Use the modality subsets for degrader work, not the master table.
 Entries that rest on a peptide-sized partner (614 on this build) carry `has_peptide_partner`; filter on it for
 protein–protein comparisons.
 
@@ -199,7 +200,7 @@ an empty list as "no contacts here".
 | `pdbe_conservation_data_retrieval.py` | PDBe per-residue conservation |
 | `uniprot_numbering.py` | Construct ⇄ UniProt residue numbering |
 | `cluster_stats.py` | The independent unit of observation, and every statistical test |
-| `designed_chemistry.py` | The four-term designed-chemistry scope rule (class, frequency, substructure, named detergents) |
+| `designed_chemistry.py` | The four-term designed-chemistry scope rule (class, frequency, substructure, named detergents and lipids) |
 | `registry_links.py` | Registry tiers (drug, registry) from the compounds' cross-references |
 | `proximity_layers.py` | Layers of bridging chemistry (designed, endogenous, additive, recurrent) for the description of induced proximity outside the designed scope |
 | `compound_cache.py` | Stable PDBe compound-endpoint retrieval |
@@ -223,7 +224,7 @@ an empty list as "no contacts here".
 uv run pytest tests/ -q          # no network calls; prints the current test count
 ```
 
-662 tests on the current working tree.
+847 tests on the current working tree.
 
 ## Dependencies
 
@@ -268,8 +269,11 @@ Cite the archived release, not the repository — the repository moves and a bui
 reproducible from code alone (see [`PIPELINE_NOTES.md`](PIPELINE_NOTES.md) §10).
 
 ```
-[Author]. ProxiPDB: an instance-validated structural resource of induced-proximity
-ternary complexes from the Protein Data Bank. Zenodo. [DOI]
+Schneider, M. ProxiPDB: an instance-validated structural resource of induced-proximity
+ternary complexes from the Protein Data Bank (code, v1.3.0). Zenodo. https://doi.org/10.5281/zenodo.24836338
+
+Schneider, M. ProxiPDB v1.3.0: instance-validated induced-proximity ternary complexes from the
+Protein Data Bank (dataset, PDB release 2026-12-02). Zenodo. https://doi.org/10.5281/zenodo.24837694
 ```
 
 ## License

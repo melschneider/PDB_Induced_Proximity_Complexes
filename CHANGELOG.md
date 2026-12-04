@@ -7,8 +7,80 @@ Version numbers apply to the **code and schema**. A rebuild on a later PDB relea
 code is a new build, not a new version.
 
 ---
+## v1.3.1 — 2026-12-04
+
+Documentation only; no code change. The v1.3.0 release was tagged with the documentation of an earlier run.
+This release carries the documentation of the stamped build: `dataset_numbers.md` with the named-lipid scope
+(2,319 compounds in scope) and the adjudicated precision, the current `README.md`, `assumptions.md`,
+`PIPELINE_NOTES.md`, `CLAUDE.md` and `CITATION.cff` with the author and DOIs. The build, its `SNAPSHOT.json` and
+the data deposit are those of v1.3.0, whose commit the stamp records.
 
 ## v1.3.0 — 2026-12-04
+
+### Changed — the scope rule excludes two lipids by name (2026-12-03)
+
+`designed_chemistry.NAMED_LIPIDS` excludes A1JAX (a steroidal lipid at the periphery of a membrane complex, kept in
+scope by the ring-bearing-terpenoid refinement) and HXG (1,2-dihexanoyl-sn-glycero-3-phosphocholine, whose tails are
+below the glycerolipid family's 8 carbons), both identified in the hand adjudication of the precision sample and
+checked against the CCD. New verdict column `excluded_by_named_lipid` (Step 5.6d writes it), reason `list:lipid`;
+`proximity_layers` counts these compounds as endogenous lipids, not additives. 7 new tests. Three stale test files (`test_notebook_helpers.py`,
+`test_gold_standard.py`, `test_pisa_sensitivity.py`) updated on 2026-12-04; the suite collects 847 tests.
+`assumptions.md` §45.
+
+**Measured** on the re-run of 2026-12-03 (stamp 14:23:35 UTC, all from cache): 2,319 of 3,000 compounds in scope
+(77.3%), 681 excluded, the named-lipid list catching 2 compounds no other term catches. Designed-scope entries
+3,514 (31.6%); registry tier 2,366 entries (drug tier 843, unchanged); endogenous layer 533 compounds in 5,387
+entries (48.4%); designed vs endogenous unsigned H-bond asymmetry 2,278 vs 523 compounds, r = −0.034, p = 0.21;
+same-compound conflicts in the scope 62 of 457 (13.6%); compound notebook 2,296 compounds, Ro5 78.6%, UPS glue
+141 compounds (Ro5 77.3%). ClassyFire answered the last 2 open compounds (599 of 3,000 classified). Bound-molecule
+calls 10,321 `bivalent_like` / 4,213 `ambiguous` (order-dependent, `dataset_numbers.md` §14). The funnel, the
+subsets, the entry-level calls, the statistics of the modality comparisons and the precision did not change.
+`dataset_numbers.md` carries every value.
+
+### Numbers — re-run of 2026-12-03 on the build of 2026-12-02; precision adjudicated
+
+All seven notebooks re-run from the release cache of the retrieval of 2026-12-02 (stamp 2026-12-03 09:24:58 UTC,
+`pdb_release_date` 2026-12-02); every code cell ran and none raised. No count of the funnel, the subsets or the
+statistics changed. ClassyFire answered 22 of the 24 compounds left open (598 of 3,000 classified; 2 without an
+answer); the class tallies moved (by entry: unclassified 6,452, other 2,268) and 5SO joined the ring-bearing
+terpenoids kept out of the lipid class, but the designed scope is unchanged (2,321). **Precision:** the worklist was
+drawn on this build and all 100 rows adjudicated under the vocabulary of 2026-12-03 — structural 83.2% (worst case
+76.6%), induced-proximity 24.0% (22.1%), designed 2.9% (2.8%), population-weighted; broad_only 82.6 / 21.7 / 0%, glue
+100 / 82.6 / 78.3%, PROTAC 100% under all three, hook 91.3 / 65.2 / 65.2%. 58 designed and 6 natural-glue true
+positives; 24 of the 30 induced-proximity false positives are role reasons (`dataset_numbers.md` §13c).
+
+### Changed — precision-audit adjudication vocabulary (2026-12-03)
+
+With natural glues in scope, a promiscuous molecule can be a genuine bridge, and the earlier vocabulary could not
+record that: `cofactor_ride_along` covered both an incidental molecule and a natural glue of the same kind, so the
+verdict depended on whether the adjudicator judged the molecule or the interaction. Each row is now judged in two
+steps — the interaction, then whether the association depends on the ligand, one test for designed and natural
+ligands — and the answers go into separate columns
+(`scripts/precision_audit.py`, `VOCABULARY_VERSION = "2026-12-03"`; `assumptions.md` §29c, §29h):
+
+- **`bridge_class`** for a true positive: `designed` or `natural_glue`.
+- **`cofactor_ride_along` narrowed** to an incidental endogenous molecule in a constitutive complex. New role
+  reasons **`constitutive_complex_ligand`** (its designed counterpart: an inhibitor at the tubulin, RabGGTase or HadAB
+  interface, which would otherwise inflate the designed reading), **`crystallisation_additive`** (non-peptide
+  additives) and **`catalytic_cosubstrate`** (co-substrates at a catalytic interface, §44). The four role reasons count
+  as true positives under the structural reading (`STRUCTURAL_TP_REASONS`).
+- **`unsure_reason`** (`partner_not_resolved`, `role_unclear`, `other`), as §29f recommended.
+- **A third reading, `scope="designed"`**, in which a natural glue counts against designed chemistry (as does a designed
+  ligand in a constitutive complex); a true positive
+  without `bridge_class` is counted as designed and the number printed.
+- **Consistency checks** (`check_vocabulary`): rows whose qualifier does not fit their verdict, and unrecognised
+  values, are listed in the report; nothing is corrected.
+- **`ensure_adjudication_columns`, `write_instructions`, `instructions_path`**: a worklist of the earlier vocabulary
+  gets the new columns empty, and its instructions file is rewritten from the current vocabulary, without touching a
+  verdict.
+
+`external_validation` §9 explains the rule, adds the columns to an existing worklist (keeping a copy of it as
+`precision_audit_worklist.before_vocabulary_2026-12-03.csv` and writing it back in the encoding it was read in),
+rewrites the instructions, prints and saves the three readings with the vocabulary version in
+`precision_audit_results.csv`, and tabulates true positives by stratum and `bridge_class`. The precision figures
+quoted so far (v1.1 sample, sample of the build of 2026-11-30) are **old-rule figures**; the rows are to be revisited
+under the new vocabulary before a figure is quoted. 23 new tests (`tests/test_precision_audit_vocabulary.py`; 685 in
+all).
 
 ### Added — `has_peptide_partner` in `df_final_all`
 
@@ -29,9 +101,7 @@ flagged lipids from the lipid family, so no filter was added (`assumptions.md` �
 
 ### Numbers — `dataset_numbers.md` rewritten from the build of 2026-12-02 (PDB release 2026-12-02)
 
-All seven notebooks re-run on a fresh retrieval; every code cell ran and none raised. The settings cell carried
-`PDB_RELEASE_DATE = "2026-02-12"` (a typing error), so the data of release 2026-12-02 are labelled 2026-02-12 in the
-stamp and the cache names; the numbers are unaffected. Step 1 **75,233**, Step 2 **13,757** (60 codes filled in 1,516
+All seven notebooks re-run on a fresh retrieval; every code cell ran and none raised. Step 1 **75,233**, Step 2 **13,757** (60 codes filled in 1,516
 entries), Step 4 **11,121** (80.8%; 49,589 requests, all answered; 0 without a binding-site record), ≥ 2 contact
 residues **7,822**. Bound molecules 114,054; bridging compounds 3,000; designed scope **2,321** (77.4%). UPS reference
 set **402 entries, 115 systems** (glue 217 / 72, hook 84 / 29, PROTAC 106 / 31). Every statistic keeps its direction

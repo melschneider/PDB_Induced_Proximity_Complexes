@@ -877,8 +877,8 @@ All paths relative to repo root. Files in `outputs/`:
 | `ccd_bond_graph_cache_<release>.pkl` | Per-compound bond graph (atom names and bonds from the PDBe chemical-component endpoints), fetched once and cached; a SMILES string carries no atom names and cannot replace it (§11h) | Step 5.5b, via `moa_classifier.fetch_ccd_graphs` |
 | `compound_endpoint_coverage.json` | Per-build coverage with absences and failures counted separately — the provenance for any per-compound figure | Step 5.6 |
 | `precision_audit_worklist.csv` + `_INSTRUCTIONS.md` | The stratified sample to hand-adjudicate, with the evidence and links needed to judge each entry (§29) | `external_validation.ipynb` §9 |
-| `precision_audit_results.csv` | Per-stratum precision with Wilson intervals (§29) | `external_validation.ipynb` §9 |
-| `external_validation_recall.csv` | Per-source recall against the external gold standards (§26) | `external_validation.ipynb` |
+| `precision_audit_results.csv` | Per-stratum precision with Wilson intervals, one row per stratum and reading (`structural`, `induced_proximity`, `designed`), with `scope` and `vocabulary` columns (§29) | `external_validation.ipynb` §9 |
+| `external_validation_miss_summary.csv` | Outcome counts by class and pipeline stage over all curated structures (§26); `recovered` is the recall numerator. No separate recall file is written; per-source recall follows from the `sources` column of the miss analysis | `external_validation.ipynb` |
 | `external_validation_miss_analysis.csv` | Per-miss diagnosis: protein-entity count, interacting-ligand flag, mutual-PPI status, assembly composition (§26) | `external_validation.ipynb` |
 | `exclusion_zone_validation_3d.csv` | 3D Cα distances for near-interface and accessible ubi sites, on a sample of structures (§11m consumers) | `ubiquitination_analysis.ipynb` §14 |
 | `mmcif_cache/` | Cached mmCIF coordinate files downloaded by the §14 validation | `ubiquitination_analysis.ipynb` §14 |
@@ -1524,6 +1524,8 @@ tests/
   test_pisa_logic.py           # 14  PISA response parsing and role resolution
   test_notebook_helpers.py     # 13  the pruning contract and its invariants
   test_precision_audit.py      # 12  stratification, Wilson at the extremes, scopes, encodings (§29)
+  test_precision_audit_vocabulary.py # 23  bridge_class, role reasons, the three readings, checks (§29c, §29h)
+  test_named_lipids.py         # 7   the named-lipid list of the scope rule, and its layer (§45)
   test_compound_cache.py       # 11  status vs absence, retry sweep, cache fallback (§7d, §27b)
   test_uniprot_frame_upstream.py # 11  the upstream UniProt frame and its contract (§25d)
   test_conservation.py         # 10  conservation response parsing and the computation
@@ -2412,20 +2414,80 @@ sample means drawing a *second* one with a new seed and reporting both. `draw_sa
 the rows so the adjudicator does not work through one stratum at a time, because judging 25 hooks
 in a row invites a consistent bias.
 
-### 29c. The verdict vocabulary
+### 29c. The verdict vocabulary (vocabulary of 2026-12-03)
 
-Closed, and each term carries a definition in the module:
+**A row is judged in two steps, and the answers are recorded separately.** The scope of the resource
+includes natural glues (§43), so a promiscuous molecule can be a genuine bridge: a lipid, a cofactor or
+a pigment is not disqualified by being common. Conversely, a designed drug can sit in a complex that
+forms without it. What decides the verdict is whether the association of the two proteins depends on
+the ligand, and the same test applies to designed and natural ligands; the qualifier records the origin.
 
-| Verdict | Meaning |
+1. **Structure.** Does one ligand copy contact two distinct proteins at a real interface? If not, the
+   row is a `false_positive` with a structural reason.
+2. **Role.** If it does, does the association depend on the ligand? A complex is *constitutive* when
+   it forms stably under physiological conditions without the ligand; a ligand that stabilises a weak or
+   transient interaction is a glue. A ligand the association depends on is a `true_positive`, qualified
+   by `bridge_class`; any other bridging ligand is a `false_positive`, qualified by a role reason.
+
+| | association depends on the ligand | constitutive complex |
+|---|---|---|
+| designed ligand | `true_positive`, `bridge_class` `designed` | `false_positive`, `fp_reason` `constitutive_complex_ligand` |
+| endogenous or natural ligand | `true_positive`, `bridge_class` `natural_glue` | `false_positive`, `fp_reason` `cofactor_ride_along` |
+
+| Verdict | Meaning | Qualifier |
+|---|---|---|
+| `true_positive` | one ligand copy bridges two distinct proteins at a real interface, and their association depends on the ligand | `bridge_class` |
+| `false_positive` | not a ligand-bridged protein pair, or a bridge by a ligand the association does not depend on | `fp_reason` |
+| `unsure` | the coordinates and the literature do not settle it; `verdict_note` names the candidate class | `unsure_reason` (optional) |
+
+`bridge_class` (for a true positive):
+
+| Value | Use when |
 |---|---|
-| `true_positive` | a single physical ligand copy contacts two distinct proteins, as a real interface |
-| `false_positive` | not a ligand-bridged protein pair — see `fp_reason` |
-| `unsure` | the coordinates do not settle it |
+| `designed` | a designed or drug-like compound on which the association depends: a glue, a bivalent molecule (PROTAC) or a covalent hook |
+| `natural_glue` | the association of the two proteins depends on the molecule, or the molecule is the physiological signal that brings them together: auxin or JA-Ile in their receptor complexes, fusicoccin on 14-3-3, a lipid antigen between CD1d and a T-cell receptor |
 
-`fp_reason` is where a precision figure becomes actionable: `cofactor_ride_along`,
-`crystal_packing`, `homodimer_only`, `single_protein_pocket`, `annotation_error`, `other`. Each
-maps to a different fix, and **`homodimer_only` is a documented scope choice (§17b) rather than a
-defect** — it is recorded as a false positive anyway, so the choice has a price attached.
+`fp_reason` (for a false positive):
+
+| Reason | Kind | Meaning |
+|---|---|---|
+| `single_protein_pocket` | structure | the ligand sits in one protein's pocket and grazes the other |
+| `crystal_packing` | structure | the two proteins are lattice neighbours, not a biological assembly |
+| `homodimer_only` | structure | two copies of one protein; a documented scope choice (§17b), recorded so the choice has a price |
+| `peptide_additive` | structure | the small partner is an additive, tag, linker or construct remnant, not a client peptide |
+| `annotation_error` | structure | the PDBe annotation the pipeline relied on is wrong |
+| `cofactor_ride_along` | role | an incidental endogenous molecule in a constitutive complex: a membrane lipid, pigment, glycan, metal cluster or nucleotide in the seam of a complex that assembles without it |
+| `constitutive_complex_ligand` | role | a designed or drug-like ligand in a constitutive complex, binding at or across the existing interface without being required for it: an inhibitor at the α/β-tubulin interface, in the RabGGTase heterodimer or in HadAB. The designed counterpart of `cofactor_ride_along` |
+| `crystallisation_additive` | role | a crystallisation or purification additive that is not a peptide (PEG, MES, glycerol, a detergent) |
+| `catalytic_cosubstrate` | role | a substrate, co-substrate or product at a catalytic interface, typically touching the second protein at one or a few atoms (a nucleotide or flavin in transfer; §44) |
+| `other` | — | explained in `verdict_note` |
+
+The four role reasons describe a ligand-bridged pair (`STRUCTURAL_TP_REASONS`): the structural reading
+counts them as true positives, the induced-proximity and designed readings as false positives (§29d).
+
+**Why `constitutive_complex_ligand` is separate from `cofactor_ride_along`.** Without it, a designed
+inhibitor in a constitutive heterodimer could only be recorded as `true_positive` / `designed`, which
+inflates both the induced-proximity and the designed reading, or as `other`, which hides a systematic
+class. Such complexes are not confined to the broad set: RabGGTase β (PGTB2) carries the UPS annotation
+(§0c of `dataset_numbers.md`), colchicine (LOC) is among the compounds that put the most entries into the
+drug tier, and prenyltransferase ligands sit in the bivalent set. Keeping the designed and the endogenous
+case apart shows how much of the background is designed chemistry, and leaves the meaning of existing
+`cofactor_ride_along` verdicts unchanged.
+
+`unsure_reason` (optional): `partner_not_resolved` (most of the second protein is not modelled, §29f),
+`role_unclear` (the bridge is real but whether the association depends on the ligand is not settled), `other`.
+
+**The grey zone.** The line between `natural_glue` and `cofactor_ride_along` is a judgment about the
+biology, and the same compound can fall on either side in different structures: cardiolipin between the
+subunits of a respiratory supercomplex may be a natural glue (§19b), cardiolipin in the seam of a
+constitutive membrane complex is not. Each row is decided from its own structure and literature, and the
+note says what the decision rests on; a row that cannot be decided is `unsure` with `role_unclear`. The
+same boundary runs through designed chemistry: a stabiliser of the 14-3-3–client interaction is a glue,
+an inhibitor in the tubulin heterodimer is `constitutive_complex_ligand`.
+
+`score_precision()` reports, without correcting anything, the rows whose qualifier does not fit their
+verdict (a true positive without `bridge_class`, an `fp_reason` on a true positive, an unrecognised value;
+`check_vocabulary()`). A figure is final only when that list is empty.
 
 ### 29d. Scoring
 
@@ -2476,6 +2538,8 @@ Three conclusions, all of which belong in a write-up:
 "majority of partner not resolved"** — a systematic property of the covalent-hook set, where the
 partner is often only partly modelled, not curator hesitancy. Either over-sample hooks or add an
 explicit `partner_not_resolved` verdict so the unresolved fraction is reported in its own right.
+*Done in the vocabulary of 2026-12-03:* `partner_not_resolved` is an `unsure_reason` (§29c, §29h), so
+the row stays a bound and the unresolved fraction is counted.
 
 ### 29g. Reading an adjudicated worklist back
 
@@ -2486,9 +2550,52 @@ returns `(frame, encoding)` and prints which worked. **Any file a human edits ou
 needs this treatment**, and the reason to print the encoding rather than silently succeed is that a
 file that decoded as latin-1 may still contain mojibake worth looking at.
 
-`score_precision(worklist, scope=…)` selects the reading. `scope="induced_proximity"` is the
-default; `scope="structural"` reclassifies `cofactor_ride_along` to true positive **on a copy**, so
-the caller's frame is never mutated and the two scorings can be taken in either order.
+`score_precision(worklist, scope=…)` selects the reading, always **on a copy**, so the caller's frame
+is never mutated and the scorings can be taken in any order:
+
+| `scope` | Question | True positives |
+|---|---|---|
+| `"structural"` | is this one ligand copy bridging two distinct proteins? | every `true_positive`, plus the false positives for a role reason (`cofactor_ride_along`, `constitutive_complex_ligand`, `crystallisation_additive`, `catalytic_cosubstrate`) |
+| `"induced_proximity"` *(default)* | is this a designed bridge or a natural glue? | every `true_positive`, whatever its `bridge_class` |
+| `"designed"` | is this a designed bridge? | `true_positive` with `bridge_class` `designed`; a `natural_glue` counts against it, as does a designed ligand in a constitutive complex. A true positive without `bridge_class` is counted as designed, and their number is printed |
+
+`external_validation.ipynb` §9 prints all three and writes them to `precision_audit_results.csv`, one
+row per stratum and reading, with the columns `scope` and `vocabulary`.
+
+### 29h. Changing the vocabulary during an audit (2026-12-03)
+
+The vocabulary used before 2026-12-03 had no `bridge_class`, and its `cofactor_ride_along` read "a
+promiscuous cofactor or structural lipid, not designed or natural induced-proximity chemistry". That
+definition was meant to exclude natural glues, but the default scoring could not tell a natural glue from
+an incidental molecule: an adjudicator who judged the molecule recorded a natural lipid glue as
+`cofactor_ride_along` (a false positive for induced proximity), and one who judged the interaction recorded
+it as `true_positive`, with nothing to say which. The vocabulary of 2026-12-03 (`VOCABULARY_VERSION`):
+
+- adds `bridge_class` (`designed`, `natural_glue`) for true positives, so natural-glue precision is
+  reported apart from designed-chemistry precision, in line with the designed and endogenous layers of
+  §43;
+- narrows `cofactor_ride_along` to an incidental endogenous molecule in a constitutive complex;
+- adds `constitutive_complex_ligand` (a designed ligand in a complex that forms without it, the designed
+  counterpart of `cofactor_ride_along`), `crystallisation_additive` (non-peptide additives, which no
+  earlier reason covered) and `catalytic_cosubstrate` (requested in §44 for transfer reactions), and
+  states the role test as one question for designed and natural ligands alike;
+- adds `unsure_reason`, with `partner_not_resolved` as §29f recommends;
+- adds the `"designed"` reading, and counts the four role reasons as structural true positives.
+
+**Why this is allowed mid-audit.** §29b fixes the seed and the sample; it does not fix the vocabulary.
+Changing the vocabulary is legitimate provided it is documented and applied to every row of the worklist,
+including those judged before the change. The §9 cell adds the new columns, empty, to a worklist of the
+earlier vocabulary (keeping a copy of the file as it was, `…before_vocabulary_2026-12-03.csv`), and the
+scoring cell lists every true positive without `bridge_class` until each row has been revisited. A row
+recorded as `cofactor_ride_along` under the earlier vocabulary must be re-judged: under the new one it may
+be a natural glue. So must a `true_positive` in a constitutive complex (tubulin, RabGGTase, HadAB): under
+the new vocabulary a designed ligand there is `constitutive_complex_ligand`.
+
+**Figures scored before 2026-12-03 are old-rule figures.** The v1.1 sample (§29f: 91.9% / 11.8%) and the
+sample of the build of 2026-11-30 (73.7% / 42.8%) were scored under the earlier vocabulary. Quote them as such, or
+re-score them after revisiting the rows. The first sample scored under the new vocabulary was drawn on the build of
+2026-12-02 and adjudicated in full: structural 83.2%, induced-proximity 24.0%, designed 2.9%, population-weighted
+(`dataset_numbers.md` §13c).
 
 ---
 
@@ -3751,11 +3858,11 @@ the notebook still prints it, the Methods name it in one sentence, and no table 
 gives r and p per structure for every row.
 
 **Measured on the build of 2026-12-02** (PDB release 2026-12-02; `dataset_numbers.md` §4a). Endogenous molecules of
-531 compounds bridge proteins in 5,381 of 11,121 entries (48.4%), designed-scope compounds in 3,529 (31.7%),
+533 compounds bridge proteins in 5,387 of 11,121 entries (48.4%), designed-scope compounds in 3,514 (31.6%),
 additives in 772 and the recurrent remainder (100 compounds) in 3,734. In 1,588 entries an endogenous molecule
-bridges more than two proteins. On the unsigned asymmetry, designed and endogenous compounds do not differ (2,280 vs
-521 compounds, medians 0.667 vs 0.680, r = −0.031, p = 0.26); per molecule the same data give r = 0.132,
-p = 9 × 10⁻¹⁰⁸.
+bridges more than two proteins. On the unsigned asymmetry, designed and endogenous compounds do not differ (2,278 vs
+523 compounds, medians 0.667 vs 0.691, r = −0.034, p = 0.21); per molecule the same data give r = 0.130,
+p = 2.2 × 10⁻¹⁰⁴. (Values after the named-lipid list of §45, re-run of 2026-12-03, 14:23 UTC.)
 
 ## 44. The peptide-partner label in `df_final_all`, and what adjudication showed about the broad set (2026-12-02)
 
@@ -3781,5 +3888,39 @@ second protein at one ligand atom through one residue. **No filter was added:** 
 the lipid family wholesale or real glues whose recruited protein touches a small part of the molecule, and whether a
 molecule causes the association or rides in it is a functional question a structure does not settle. They are reported
 as a limit of the structural definition; adjudication scores them as false positives under the induced-proximity
-reading. Two of the flagged lipids are in the designed scope (A1JAX, spared by the cyclic-terpenoid refinement of §39,
-and HXG); their identity is to be checked against the CCD before the scope rule is changed for them.
+reading, with the reasons `cofactor_ride_along` (peripheral lipids) and `catalytic_cosubstrate` (transfer) of the
+vocabulary of 2026-12-03 (§29c, §29h). Two of the flagged lipids were in the designed scope (A1JAX, spared by the
+cyclic-terpenoid refinement of §39, and HXG); they are now excluded by name (§45).
+
+## 45. A second named list in the scope rule: lipids identified by adjudication (2026-12-03)
+
+**What.** Term 4 of the designed-chemistry scope rule (§36e, `scripts/designed_chemistry.py`) excluded by code only the
+five steroidal detergents of `NAMED_DETERGENTS`. A second list, `NAMED_LIPIDS`, now excludes two lipids that hand
+adjudication of the precision sample found at the periphery of membrane complexes and that were in the designed
+scope (§44):
+
+| Code | Identity (checked against the CCD, 2026-12-03) | Why no other term catches it |
+|---|---|---|
+| A1JAX | a steroidal lipid binding at the periphery of a membrane complex (9qqs; in the UPS glue set through the MEGF8–MOSMO structures) | ClassyFire files it as a triterpenoid, so the ring-bearing-terpenoid refinement of Step 5.6b (§40) keeps it out of the lipid class |
+| HXG | 1,2-dihexanoyl-sn-glycero-3-phosphocholine, a short-chain phosphatidylcholine (8oyi) | its two hexanoyl tails are shorter than the 8 carbons the glycerolipid family requires (`GLYCEROLIPID_MIN_TAIL`) |
+
+**Why a list and not a rule.** A structural test that caught A1JAX would also catch the ring-bearing terpenoids the
+refinement of §40 keeps in scope on purpose (carbenoxolone, cotylenin A, cotylenol, the fusicoccin derivative 5SO).
+Lowering the glycerolipid threshold to six carbons would reach compounds nobody has reviewed. A list of two reviewed
+codes changes exactly the two verdicts that adjudication showed to be wrong, which is the same reasoning that put the
+steroidal detergents on a list.
+
+**How it is recorded.** The verdict table `compound_designed_chemistry` gains `excluded_by_named_lipid` (Step 5.6d
+writes the column), `exclusion_reason` reads `list:lipid`, the rule string ends with "not a named lipid [Step 5.6d,
+CCD list]", and the rule record carries `named_lipids` and `n_excluded_by_named_lipid`. `named_lipids=None` restores
+the earlier verdicts. `scripts/proximity_layers.py` counts a compound on this list as an **endogenous lipid**, not
+as an additive (the detergent list stays an additive), so A1JAX and HXG move from the designed to the endogenous layer.
+
+**What it changes.** Two compounds leave the designed scope: 2,321 → 2,319 on the build of 2026-12-02, measured on
+the re-run of 2026-12-03 (14:23 UTC). Every number that depends on the scope (§5–§6 and §4a of `dataset_numbers.md`,
+the compound-level paragraphs, Figures 6 and 7, the per-modality compound tables) was read again from that run:
+designed-scope entries 3,529 → 3,514, endogenous layer 531 → 533 compounds and 5,381 → 5,387 entries, UPS glue
+compounds in scope 142 → 141. The modality subsets, the statistics and the
+precision audit do not depend on the scope and do not change. Add a code to the list only after checking it by hand
+against its CCD entry and its structures. Tests: `tests/test_named_lipids.py` (7).
+
