@@ -92,8 +92,9 @@ import json
 import logging
 import math
 import time
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Any, Callable
+from typing import Any
 
 import pandas as pd
 import requests
@@ -115,13 +116,24 @@ PISA_INTERFACES_URL = "https://www.ebi.ac.uk/pdbe/api/v2/pisa/interfaces/{}/{}"
 ROLE_ANCHOR    = "anchor"      # P1: anchored protein (more ligand contacts)
 ROLE_RECRUITED = "recruited"   # P2: recruited protein (fewer ligand contacts)
 
-# Fetch-status values written to the `pisa_status` column.
+# Fetch-status values written to the `pisa_fetch_status` column.
 STATUS_OK           = "ok"            # interface(s) found and classified
 STATUS_NO_INTERFACE = "no_interface"  # fetched fine, but no P1-P2 interface
 STATUS_NOT_FOUND    = "not_found"     # 404 — PISA has no data for this assembly
 STATUS_ERROR        = "error"         # network / parse error
 STATUS_TOO_LARGE    = "too_large"     # response exceeded max_response_mb
 STATUS_PENDING      = "pending"       # not yet processed
+
+# The entity->chain map this module needs holds LABEL (struct_asym) chain ids,
+# because that is what PISA reports.  v1.2 renamed the column, so both
+# generations are accepted and the v1.2 name wins; resolve_entity_chains_col()
+# raises a named error when neither is present, rather than letting
+# parse_entity_to_chains() return {} and silently classify every interface as
+# `other` (which looks exactly like "this assembly has no P1-P2 interface").
+ENTITY_CHAINS_COLUMNS = (
+    "protein_entity_to_struct_chains_valid_int_only",   # v1.2
+    "protein_entity_to_chains_valid_int_only",          # v1.1
+)
 
 # Interface classification categories.
 IFACE_INDUCED   = "induced_proximity"
@@ -173,7 +185,7 @@ def _norm_chain(chain_id: Any) -> str:
 
     Case is PRESERVED: mmCIF label_asym_ids (== PDBe struct_asym_ids) are
     case-sensitive and can be multi-character ('A', 'BA', ...).  Both the PISA
-    `orig_label_asym_ids` and the `protein_entity_to_chains_valid_int_only`
+    `orig_label_asym_ids` and the `protein_entity_to_struct_chains_valid_int_only`
     values come from the same label_asym_id namespace, so they match exactly
     with no case folding.
     """
@@ -182,11 +194,39 @@ def _norm_chain(chain_id: Any) -> str:
     return str(chain_id).split("-")[0].strip()
 
 
+def resolve_entity_chains_col(
+    df: pd.DataFrame,
+    entity_chains_col: str | None = None,
+) -> str:
+    """Return the name of the entity->chains column to read from `df`.
+
+    An explicit name is honoured and must exist.  Otherwise the generations in
+    `ENTITY_CHAINS_COLUMNS` are tried in order (v1.2 first).  A missing column
+    raises a named `KeyError` here instead of degrading into an empty chain map
+    several frames later.
+    """
+    if entity_chains_col is not None:
+        if entity_chains_col in df.columns:
+            return entity_chains_col
+        raise KeyError(
+            f"entity_chains_col={entity_chains_col!r} is not a column of this "
+            f"frame; the names this module knows are {ENTITY_CHAINS_COLUMNS}"
+        )
+    for name in ENTITY_CHAINS_COLUMNS:
+        if name in df.columns:
+            return name
+    raise KeyError(
+        "no entity->chains column found: expected one of "
+        f"{ENTITY_CHAINS_COLUMNS}. PISA needs the label (struct_asym) chain "
+        "map, not the author one — pass entity_chains_col explicitly."
+    )
+
+
 def parse_entity_to_chains(cell: Any) -> dict[str, list[str]]:
     """Coerce an entity→chains cell into {entity_str: [chain, ...]}.
 
     Accepts values that are either a single chain id (str) or a collection of
-    chain ids (list/tuple/set), matching `protein_entity_to_chains_valid_int_only`
+    chain ids (list/tuple/set), matching `protein_entity_to_struct_chains_valid_int_only`
     which may hold one struct_asym_id or several per entity.  Returns {} for
     anything that isn't a usable dict.
     """
@@ -712,7 +752,7 @@ def fetch_pisa_interfaces(
     *,
     assembly_id: str = "1",
     pdb_col: str = "pdb_id",
-    entity_chains_col: str = "protein_entity_to_chains_valid_int_only",
+    entity_chains_col: str | None = None,
     entity_role_resolver: Callable[[pd.Series], dict[str, str]] | None = roles_from_ubi_with_p1p2_fallback,
     session: requests.Session | None = None,
     delay: float = 0.05,
@@ -755,8 +795,9 @@ def fetch_pisa_interfaces(
     pdb_col
         Column holding the 4-character PDB id.
     entity_chains_col
-        Column holding the entity→chains dict, used to map interface chains
-        back to protein entities.
+        Column holding the entity→chains dict (label/struct_asym ids), used to
+        map interface chains back to protein entities.  None (default) resolves
+        it from the frame, v1.2 name first; see resolve_entity_chains_col.
     entity_role_resolver
         OPTIONAL.  A function row → {entity_id: role} (e.g. roles_from_p1_p2).
         Supply it so adaptor-internal interfaces in multi-subunit E3s are not
@@ -784,7 +825,13 @@ def fetch_pisa_interfaces(
     -------------
     Discriminator
         pisa_has_pp_contact      bool   — True ⇒ direct P1-P2 contact; False ⇒ no contact
-        pisa_status              str    — ok / no_interface / not_found / too_large / error
+        pisa_fetch_status        str    — ok / no_interface / not_found / too_large / error
+
+    Everything else is carried inside the single dict column `pisa_data`, whose
+    keys are listed below WITHOUT the `pisa_` prefix (`ip_area`, `ip_p_value`,
+    …).  The flat `pisa_ip_*` columns named here exist only after
+    `binding_site_analysis.ipynb` expands `pisa_data` at load time — this
+    function does not write them.
 
     Induced-proximity interface (representative = largest UPS–target interface)
         pisa_ip_area             float  — interface area (Å²)
@@ -815,6 +862,7 @@ def fetch_pisa_interfaces(
     """
     if session is None:
         session = make_session()
+    entity_chains_col = resolve_entity_chains_col(df, entity_chains_col)
     out = df.copy() if copy else df
 
     # --- 1. Pre-build per-PDB classification context -----------------------
@@ -990,7 +1038,7 @@ def inspect_pisa(
     *,
     assembly_id: str = "1",
     pdb_col: str = "pdb_id",
-    entity_chains_col: str = "protein_entity_to_chains_valid_int_only",
+    entity_chains_col: str | None = None,
     entity_role_resolver: Callable[[pd.Series], dict[str, str]] | None = None,
     session: requests.Session | None = None,
 ) -> None:
@@ -1010,6 +1058,7 @@ def inspect_pisa(
         print(f"[ERROR] {pdb_id!r} not in column {pdb_col!r}.")
         return
     row = df[row_mask].iloc[0]
+    entity_chains_col = resolve_entity_chains_col(df, entity_chains_col)
     e2c = parse_entity_to_chains(row.get(entity_chains_col))
     e2r = entity_role_resolver(row) if entity_role_resolver else None
     chain_to_entity, chain_to_role = _build_chain_maps(e2c, e2r)
@@ -1060,7 +1109,7 @@ if __name__ == "__main__":
     df = fetch_pisa_interfaces(
         df,
         assembly_id="1",
-        entity_chains_col="protein_entity_to_chains_valid_int_only",
+        entity_chains_col="protein_entity_to_struct_chains_valid_int_only",
         entity_role_resolver=roles_from_p1_p2,
         max_workers=5,
     )
@@ -1255,12 +1304,16 @@ def format_sensitivity(sens: pd.DataFrame,
                         "p-value is not what",
                         "     one should expect, and in this dataset almost "
                         "nothing achieves one.",
-                        "     Report the direct/weak split as an AREA-based "
-                        "classification and",
-                        "     state that the significance cut does not "
-                        "discriminate here, rather",
-                        "     than presenting it as a significance test that "
-                        "most interfaces pass.",
+                        "     Report the direct/weak split as a threshold "
+                        "on PISA's p-value,",
+                        "     with an area floor that almost nothing fails. Do "
+                        "NOT call it an",
+                        "     area-based classification - that inverts which "
+                        "cut does the work -",
+                        "     and do not present it as a significance test "
+                        "that most interfaces",
+                        "     pass. State the cut and call the split "
+                        "non-discriminating.",
                     ]
 
     # --- the headline claim, at every threshold ----------------------------
