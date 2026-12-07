@@ -1,0 +1,176 @@
+"""Tests for the browse-layer export (scripts/export_browser.py).
+
+The integration test fails if the browser disagrees with the paper (Table 1 of the manuscript;
+dataset_numbers.md §0b, §1, §2, §3, §4a). It reads a build from ``PROXIPDB_BUILD_DIR``
+(default ``outputs/``), so it can be pointed at the unpacked Zenodo deposit, and is skipped
+when no build is present.
+"""
+import os
+import sqlite3
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from scripts import export_browser as eb
+
+
+def _entries_fixture() -> pd.DataFrame:
+    """Three entries: a UPS glue+PROTAC entry, a peptide-only entry, an entry with one protein."""
+    def row(pdb_id, primary, ubi, other, bms, counts):
+        return {
+            "pdb_id": pdb_id, "title": f"t {pdb_id}", "deposition_year": 2024,
+            "experimental_method": ["X-ray diffraction"], "resolution": "Unknown",
+            "citation_doi": None,
+            "protein_entity_to_uniprot_primary_valid_int_only": primary,
+            "uniprot_names_valid_int_only": {"Q96SW2": "CRBN_HUMAN"},
+            "ubi_uniprots": ubi, "other_uniprots": other,
+            "boundMoleculeIds_filtered": bms, "residueCounts": counts,
+            "moa_call": "glue_like", "moa_basis": "atom_geometry", "moa_bm_id": "bm1",
+            "moa_ccd_code": "AAA", "moa_bm_disagreement": False,
+            "size_excluded_bivalency": True, "moa_two_site_contact": False,
+            "has_peptide_partner": False, "peptide_ligand": False,
+            "macrocycle_ligand": False, "registry_tier": "none",
+        }
+    df = pd.DataFrame([
+        row("1aaa", {"1": "Q96SW2", "2": "P11111"}, {"1": "Q96SW2"}, {"2": "P11111"},
+            {"bm1": "AAA", "bm2": "BBB"}, {"1 - bm1": 5, "2 - bm1": 3}),
+        row("2bbb", {"1": "P22222", "2": "P33333"}, {}, {"1": "P22222", "2": "P33333"},
+            {"bm1": "PEP"}, {"1 - bm1": 4, "2 - bm1": 2}),
+        row("3ccc", {"1": "P44444"}, {}, {}, {"bm1": "AAA"}, {}),
+    ])
+    bm = pd.DataFrame({
+        "pdb_id": ["1aaa", "1aaa", "2bbb", "3ccc"], "bm_id": ["bm1", "bm2", "bm1", "bm1"],
+        "ccd_code": ["AAA", "BBB", "PEP", "AAA"], "is_entry_moa_bm": [True, False, True, True],
+        "moa_rule": ["G1", "B1", "G2", None],
+    })
+    layers = pd.DataFrame({"layer": {"AAA": "designed", "BBB": "endogenous", "PEP": "designed"},
+                           "family": {"AAA": None, "BBB": "lipid", "PEP": None}})
+    pisa = pd.DataFrame({"pdb_id": ["1aaa", "2bbb", "3ccc"],
+                         "pisa_mechanism_call": ["direct contact", "no contact", "no PISA data"],
+                         "pisa_data": [{"ip_area": 812.5}, {}, None]})
+    subsets = {flag: set() for flag in eb.SUBSET_FILES}
+    subsets.update(in_small_glues={"1aaa"}, in_bivalent={"1aaa"}, in_small_glues_ups={"1aaa"},
+                   in_protac_ups={"1aaa"}, in_peptide={"2bbb"}, in_peptide_ups={"2bbb"})
+    return eb.build_entries(df, pisa, bm, subsets, layers)
+
+
+def test_entry_flags_systems_and_unassigned_key():
+    e = _entries_fixture().set_index("pdb_id")
+    assert e.loc["1aaa", "in_glue"] and e.loc["1aaa", "in_ups_reference"]
+    # a peptide is not one of the three modalities, so it is not in the reference set
+    assert e.loc["2bbb", "in_peptide_ups"] and not e.loc["2bbb", "in_ups_reference"]
+    assert e.loc["1aaa", "layer_designed"] and e.loc["1aaa", "layer_endogenous"]
+    assert e.loc["1aaa", "moa_rule"] == "G1" and e.loc["1aaa", "pisa_interface_area"] == 812.5
+    assert pd.isna(e.loc["1aaa", "resolution"])
+    assert e.loc["1aaa", "system_pair"] == "Q96SW2|P11111" and e.loc["1aaa", "has_ups_target_split"]
+
+    s = eb.build_systems(e.reset_index()).set_index("system_pair")
+    assert s.loc["Q96SW2|P11111", ["n_ups_reference", "n_glue_ups", "n_protac_ups"]].tolist() == [1, 1, 1]
+    assert s.loc["Q96SW2|P11111", "name_a"] == "CRBN_HUMAN"
+    # an entry with one protein becomes a singleton cluster with no accession, never pooled
+    lone = s.loc["unassigned:3ccc"]
+    assert pd.isna(lone["accession_a"]) and pd.isna(lone["uniprot_url_a"])
+
+
+def test_check_tables_refuses_licensed_nested_and_miscounted():
+    ok = {"entries": pd.DataFrame({"pdb_id": ["1aaa"]})}
+    eb.check_tables(ok, {"n_validated_min1res": 1})
+    with pytest.raises(ValueError, match="site_sequence"):
+        eb.check_tables({"entries": pd.DataFrame({"pdb_id": ["1aaa"], "site_sequence": ["K"]})})
+    with pytest.raises(ValueError, match="nested"):
+        eb.check_tables({"entries": pd.DataFrame({"pdb_id": ["1aaa"], "d": [{"a": 1}]})})
+    with pytest.raises(ValueError, match="not unique"):
+        eb.check_tables({"entries": pd.DataFrame({"pdb_id": ["1aaa", "1aaa"]})})
+    with pytest.raises(ValueError, match="SNAPSHOT"):
+        eb.check_tables(ok, {"n_validated_min1res": 2})
+
+
+def test_sqlite_round_trip_types_search_and_keys(tmp_path):
+    entries = _entries_fixture()
+    # an object column of Python bools must come back as 0/1, not as the text '0'/'1'
+    entries["obj_bool"] = pd.Series([True, False, None], dtype=object)
+    tables = {"entries": entries,
+              "bound_molecules": pd.DataFrame({"pdb_id": ["1aaa"], "bm_id": ["bm1"], "ccd_code": ["AAA"]}),
+              "compounds": pd.DataFrame({c: ["AAA"] for c in eb.FTS["compounds"]}),
+              "systems": eb.build_systems(entries),
+              "build": pd.DataFrame([{"proxipdb_version": "x"}])}
+    con = sqlite3.connect(eb.write_sqlite(tables, tmp_path / "t.db"))
+    assert con.execute("SELECT typeof(obj_bool), obj_bool FROM entries WHERE pdb_id='1aaa'").fetchone() == ("integer", 1)
+    assert con.execute("SELECT count(*) FROM entries WHERE in_glue = 1").fetchone()[0] == 1
+    hits = con.execute("SELECT e.pdb_id FROM entries_fts f JOIN entries e ON e.rowid = f.rowid "
+                       "WHERE entries_fts MATCH 'CRBN_HUMAN'").fetchall()
+    assert [h[0] for h in hits] == ["1aaa"]
+    fks = {(r[2], r[3]) for r in con.execute("PRAGMA foreign_key_list(bound_molecules)")}
+    assert fks == {("entries", "pdb_id"), ("compounds", "ccd_code")}
+
+
+# --- integration: the deposited build ------------------------------------------------
+
+BUILD_DIR = Path(os.environ.get("PROXIPDB_BUILD_DIR", Path(__file__).parents[1] / "outputs"))
+
+
+@pytest.fixture(scope="module")
+def db(tmp_path_factory):
+    if not all((BUILD_DIR / f).exists() for f in eb.SOURCE_FILES):
+        pytest.skip(f"no complete build in {BUILD_DIR}")
+    path = eb.write_sqlite(eb.build_tables(BUILD_DIR), tmp_path_factory.mktemp("browse") / eb.DB_NAME)
+    con = sqlite3.connect(path)
+    yield con, path
+    con.close()
+
+
+def _n(con, sql):
+    return con.execute(sql).fetchone()[0]
+
+
+def test_build_matches_the_paper(db):
+    con, path = db
+    assert con.execute("SELECT proxipdb_version, pdb_release_date FROM build").fetchone() == ("1.3.0", "2026-12-02")
+    assert _n(con, "SELECT count(*) FROM entries") == 11_121
+    assert _n(con, "SELECT count(*) FROM bound_molecules") == 114_054
+    assert _n(con, "SELECT count(*) FROM compounds") == 3_000
+    assert _n(con, "SELECT count(*) FROM compounds WHERE is_designed_chemistry") == 2_319
+
+    # subsets: entries and bound molecules (Table 1)
+    for col, entries, molecules in [("small_glues", 2_746, 9_155), ("large_glues", 930, 3_511),
+                                    ("bivalent", 457, 898), ("mhook", 1_146, 2_860),
+                                    ("peptide", 25, 25)]:
+        assert _n(con, f"SELECT count(*) FROM entries WHERE in_{col}") == entries, col
+        assert _n(con, f"SELECT count(*) FROM bound_molecules WHERE in_{col}") == molecules, col
+    assert _n(con, "SELECT count(*) FROM entries WHERE in_glue") == 3_476
+    assert _n(con, "SELECT sum(in_small_glues) + sum(in_large_glues) FROM entries") == 3_676
+    assert _n(con, "SELECT count(*) FROM bound_molecules WHERE in_small_glues OR in_large_glues") == 12_666
+
+    # UPS reference set (dataset_numbers §0b)
+    for col, n in [("small_glues_ups", 170), ("large_glues_ups", 47), ("glue_ups", 217),
+                   ("protac_ups", 106), ("mhook_ups", 84), ("peptide_ups", 0)]:
+        assert _n(con, f"SELECT count(*) FROM entries WHERE in_{col}") == n, col
+    assert _n(con, "SELECT count(*) FROM entries WHERE in_ups_reference") == 402
+    assert _n(con, "SELECT sum(in_glue_ups + in_protac_ups + in_mhook_ups) FROM entries") == 407
+    assert _n(con, "SELECT count(*) FROM systems") == 3_443
+    for col, n in [("ups_reference", 115), ("glue_ups", 72), ("protac_ups", 31), ("mhook_ups", 29)]:
+        assert _n(con, f"SELECT count(*) FROM systems WHERE n_{col} > 0") == n, col
+        # the systems table and a GROUP BY over entries must give the same count
+        assert _n(con, f"SELECT count(DISTINCT system_pair) FROM entries WHERE in_{col}") == n, col
+
+    # mode of action (§3) and the worked example
+    calls = dict(con.execute("SELECT moa_call, count(*) FROM entries GROUP BY moa_call").fetchall())
+    assert calls == {"glue_like": 10_398, "bivalent_like": 583, "ambiguous": 140}
+    assert _n(con, "SELECT count(*) FROM entries WHERE moa_rule = 'G1'") == 7_806
+    assert con.execute("SELECT in_small_glues, in_small_glues_ups, moa_bm_id, moa_ccd_code, moa_call, "
+                       "moa_rule FROM entries WHERE pdb_id = '8vl9'").fetchone() == (1, 1, "bm1", "A1ACI", "glue_like", "G1")
+
+    # proximity layers (§4a)
+    for layer, n in [("designed", 3_514), ("endogenous", 5_387), ("additive", 772)]:
+        assert _n(con, f"SELECT count(*) FROM entries WHERE layer_{layer}") == n, layer
+
+
+def test_browse_layer_is_safe_to_publish(db):
+    con, path = db
+    tables = [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type IN ('table', 'view')")]
+    columns = {c[1] for t in tables for c in con.execute(f'PRAGMA table_info("{t}")')}
+    assert "site_sequence" not in columns
+    assert path.stat().st_size / 1e6 < eb.MAX_DB_MB
+    # every foreign key resolves, so no link in the browser leads nowhere
+    assert con.execute("PRAGMA foreign_key_check").fetchall() == []
