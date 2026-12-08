@@ -1,0 +1,207 @@
+# Datasette metadata for the ProxiPDB browser (Datasette Lite, pinned to Datasette 0.65.6:
+# in 0.65 canned queries live here; in the 1.0 alphas they move to datasette.yaml).
+# Every number below is from dataset_numbers.md for the build it names, and
+# tests/test_export_browser.py runs every canned query against the exported database.
+# Links are relative: Datasette Lite serves the app under a per-tab prefix.
+title: ProxiPDB browser
+description_html: |-
+  <p><strong>ProxiPDB v1.3.0</strong>, PDB release 2026-12-02 (build of 2026-12-04, commit
+  <code>0313878</code>). Ligand-bridged protein pairs from the PDB: structures in which one bound
+  molecule contacts two or more distinct proteins.</p>
+  <p><strong>This browser is a view of the archived dataset; cite the DOI.</strong>
+  Data: <a href="https://doi.org/10.5281/zenodo.24837694">10.5281/zenodo.24837694</a> (CC BY 4.0).
+  Code: <a href="https://doi.org/10.5281/zenodo.24836338">10.5281/zenodo.24836338</a>,
+  <a href="https://github.com/melschneider/PDB_Induced_Proximity_Complexes">GitHub</a>.</p>
+  <ul>
+  <li><strong>Use the modality subsets for degrader work.</strong> Hand-adjudicated precision
+  (100 entries): structural 83.2%, induced proximity 24.0% overall (broad set 21.7%); the modality
+  subsets reach 65&ndash;100% under the induced-proximity reading. Most bridges in the full table
+  are endogenous molecules (lipids, cofactors, glycans) in constitutive complexes.</li>
+  <li><strong>"UPS" means ubiquitin-pathway-annotated, not E3 ligase.</strong> The annotation is a
+  UniProt keyword and admits non-E3 proteins (KRAS, PIN1, OGT, &hellip;).</li>
+  <li><strong>Count entries, not rows of a subset.</strong> The <code>entries</code> table has one
+  row per PDB entry; an entry can be in several subsets, and a subset holds only the molecules
+  that qualify for it (see <code>bound_molecules</code>). The independent unit for statistics is
+  the system (UPS protein, target), not the structure.</li>
+  <li><strong>The mode-of-action call reads contact geometry.</strong> It agrees with curated
+  PROTAC-DB 3.0 labels in 77.1% over 34 systems; it is not a PROTAC detector.</li>
+  <li>The first load takes several seconds: Python and the 41 MB database run in your browser.</li>
+  </ul>
+  <p>Start here: the worked example <a href="proxipdb_browse/entries/8vl9">8vl9</a> (VHL&ndash;CDO1,
+  compound <a href="proxipdb_browse/compounds/A1ACI">A1ACI</a>, bound molecule bm1,
+  <code>glue_like</code> by rule G1), the
+  <a href="proxipdb_browse/ups_reference_set">UPS reference set</a>, or
+  <a href="proxipdb_browse/build/1">the build stamp</a>.</p>
+license: CC BY 4.0
+license_url: https://creativecommons.org/licenses/by/4.0/
+source: Zenodo 10.5281/zenodo.24837694
+source_url: https://doi.org/10.5281/zenodo.24837694
+
+databases:
+  proxipdb_browse:
+    tables:
+      entries:
+        description: >-
+          One row per validated entry (11,121): the bridging compounds, the mode-of-action call,
+          one flag per subset and per UPS-filtered subset, the proximity layers present and the
+          system key. Search covers PDB ID, title, UniProt accessions and names, and CCD codes.
+        facets: [moa_call, registry_tier, in_ups_reference]
+        columns:
+          uniprot_accessions: Primary UniProt accessions of the interacting proteins, first-seen order
+          ups_accessions: Accessions carrying the ubiquitin-pathway annotation (not necessarily E3 ligases)
+          n_protein_entities: Interacting protein entities (an entity can repeat an accession)
+          bridging_ccds: CCD codes of the confirmed bridging compounds
+          moa_call: Entry-level mode-of-action call (glue_like / bivalent_like / ambiguous), read from contact geometry
+          moa_basis: atom_geometry (a rule fired), secondary_evidence, inconclusive, or no_ligand_atoms (missing data)
+          moa_rule: The rule that decided the entry's call (G1-G3 glue_like, B1-B3 bivalent_like)
+          moa_bm_id: The bound molecule on which the entry's call rests
+          size_excluded_bivalency: Every bridging compound is under 600 Da (a label beside the call, not an input)
+          moa_two_site_contact: A bound molecule contacts two separate sites (recorded, not decided)
+          has_peptide_partner: A partner of 300-2,000 Da
+          registry_tier: drug (DrugBank, ClinicalTrials, DrugCentral) or registry (also SureChEMBL, Probes And Drugs, ChEMBL); empty for neither
+          layer_designed: Holds a bridging compound in the designed-chemistry scope
+          layer_endogenous: Holds an endogenous bridging molecule (lipid, cofactor, glycan, tetrapyrrole, isoprenoid, metal cluster)
+          layer_additive: Holds a crystallisation or solubilisation additive as a bridge
+          layer_recurrent: Holds a compound out of scope for its PDB frequency alone (> 60 entries)
+          in_glue: Small or large glue (the molecular-glue modality)
+          in_bivalent: "Bivalent molecule, 600-1,700 Da, bivalent_like or ambiguous (UPS-filtered: PROTAC)"
+          in_mhook: "Molecular hook: a covalent protein-ligand bond, 150-1,700 Da"
+          in_ups_reference: In the UPS reference set (glue, PROTAC or hook, UPS-filtered)
+          system_pair: Independent system (UPS protein|target, else the two most-contacting accessions, else unassigned:<pdb_id>)
+          has_ups_target_split: The entry has a UPS and a non-UPS side
+          pisa_mechanism_call: PISA protein-protein interface call; the direct/weak split is set by the p-value cut
+          pisa_interface_area: PISA interface area between the two partners, square angstrom
+      bound_molecules:
+        description: >-
+          One row per bridging bound molecule (114,054): its own call, basis, deciding rule and
+          evidence, its flags, the subsets it is in and, when it is in none, why. Every call in
+          the database traces back to one row here.
+        facets: [moa_call, subsets, reason_none]
+        columns:
+          bm_id: Bound-molecule ID, unique only within one PDB entry
+          moa_rule: The rule that decided this molecule's call
+          moa_evidence: The rule and the numbers it read
+          size_excluded: Compound under 600 Da
+          is_entry_moa_bm: This molecule decides its entry's call
+          covalent: Covalent protein-ligand bond
+          stream: core, rescued (higher-order or strong single-residue contact) or covalent
+          subsets: Subsets this molecule is in
+          reason_none: Why the molecule is in no subset
+      compounds:
+        description: >-
+          One row per bridging compound (3,000): PDBe summary and physicochemical properties,
+          the designed-chemistry scope verdict and the term that excluded it, chemical class,
+          proximity layer and family, registry links.
+        label_column: compound_name
+        facets: [is_designed_chemistry, layer, registry_tier]
+        columns:
+          is_designed_chemistry: In the designed-chemistry scope (2,319 compounds)
+          exclusion_reason: The term of the scope rule that excluded the compound
+          layer: designed, endogenous, additive or recurrent
+          family: Endogenous family
+          ro5_violations: Lipinski rule-of-five violations (MW > 500, cLogP > 5, HBD > 5, HBA > 10)
+          n_entries: Entries in which the compound bridges proteins
+      systems:
+        description: >-
+          One row per system key over the whole database (3,443). The 115 systems of the UPS
+          reference set are those with n_ups_reference > 0. For keys without a UPS/target split,
+          accession_a and accession_b are the two most-contacting accessions.
+        facets: [has_ups_target_split]
+      build:
+        description: The build stamp (SNAPSHOT.json), the DOIs and the SHA-256 of every exported input.
+    queries:
+      ups_reference_set:
+        title: UPS reference set (402 entries, 115 systems)
+        description: >-
+          Unit: entries. The 402 entries of the UPS-filtered glue, PROTAC and hook subsets, which
+          form 407 subset rows because five entries hold molecules of two modalities. They reduce
+          to 115 independent systems; every statistical comparison in the paper uses the systems.
+        sql: |-
+          select pdb_id, system_pair, ups_accessions, uniprot_names, bridging_ccds,
+                 in_glue_ups, in_protac_ups, in_mhook_ups, moa_call, moa_rule, title
+          from entries
+          where in_ups_reference = 1
+          order by system_pair, pdb_id
+      molecular_glues:
+        title: Molecular glues (3,476 entries)
+        description_html: |-
+          <p>Unit: entries. The molecular-glue modality is the union of small (150&ndash;600 Da,
+          any call) and large (600&ndash;1,700 Da, <code>glue_like</code>) glues: 3,476 distinct
+          entries, 3,676 subset rows (200 entries hold both), 12,666 bound molecules. The full list:
+          <a href="entries?in_glue=1">entries where in_glue = 1</a>.</p>
+        sql: |-
+          select
+            sum(in_glue) as entries,
+            sum(in_small_glues) + sum(in_large_glues) as subset_rows,
+            sum(in_small_glues and in_large_glues) as entries_with_both,
+            (select count(*) from bound_molecules where in_small_glues or in_large_glues) as bound_molecules,
+            sum(in_glue_ups) as ups_entries
+          from entries
+      system_structures:
+        title: Every structure of one system
+        description: >-
+          Unit: entries. Enter a system key from the systems table, for example P40337|Q16878
+          (VHL and CDO1, the system of 8vl9).
+        sql: |-
+          select pdb_id, deposition_year, resolution, bridging_ccds, moa_call, moa_rule,
+                 in_glue, in_bivalent, in_mhook, in_ups_reference, title
+          from entries
+          where system_pair = :system
+          order by deposition_year, pdb_id
+      compound_structures:
+        title: Every structure of one compound
+        description: >-
+          Unit: bound molecules. Enter a CCD code, for example A1ACI (8vl9, glue_like by G1) or
+          FSC (fusicoccin, 31 molecules in 17 entries). Each molecule has its own call and rule.
+        sql: |-
+          select b.pdb_id, b.bm_id, b.moa_call, b.moa_basis, b.moa_rule, b.moa_evidence,
+                 b.is_entry_moa_bm, b.subsets, b.reason_none, e.uniprot_names, e.system_pair
+          from bound_molecules b join entries e on e.pdb_id = b.pdb_id
+          where b.ccd_code = upper(:ccd)
+          order by b.pdb_id, b.bm_id
+      endogenous_families:
+        title: Endogenous bridges by family
+        description: >-
+          Unit: compounds, molecules and entries per family (an entry can hold several families).
+          entries_higher_order counts the entries in which a molecule of the family bridges more
+          than two proteins; over all families, 1,588 entries.
+        sql: |-
+          select c.family,
+                 count(distinct c.ccd_code) as compounds,
+                 count(*) as molecules,
+                 count(distinct b.pdb_id) as entries,
+                 count(distinct case when b.higher_order then b.pdb_id end) as entries_higher_order
+          from bound_molecules b join compounds c on c.ccd_code = b.ccd_code
+          where c.layer = 'endogenous'
+          group by c.family
+          order by entries desc
+      natural_glues:
+        title: Natural glues
+        description: >-
+          Unit: entries. Rapamycin (RAP), FK506 (FK5) and fusicoccin (FSC), and the three auxin
+          structures of TIR1 in the build (2p1n, 2p1o, 2p1q). The rapamycin and FK506 macrocycles
+          are a known limit of the call: several of their molecules are called bivalent_like or
+          ambiguous.
+        sql: |-
+          select e.pdb_id, b.ccd_code, c.compound_name, b.bm_id, b.moa_call, b.moa_rule,
+                 e.uniprot_names, e.title
+          from bound_molecules b
+          join entries e on e.pdb_id = b.pdb_id
+          join compounds c on c.ccd_code = b.ccd_code
+          where b.ccd_code in ('RAP', 'FK5', 'FSC')
+             or e.pdb_id in ('2p1n', '2p1o', '2p1q')
+          order by b.ccd_code, e.pdb_id, b.bm_id
+      registry_outside_reference:
+        title: Registry- and drug-tier entries outside the UPS reference set
+        description_html: |-
+          <p>Unit: entries. Entries bridged by a compound with a drug or registry link that are
+          not in the UPS reference set: 2,122 in the registry tier (drug included), 810 of them in
+          the drug tier. The full lists:
+          <a href="entries?registry_tier=drug&amp;in_ups_reference=0">drug tier</a>,
+          <a href="entries?registry_tier__in=drug,registry&amp;in_ups_reference=0">registry tier</a>.</p>
+        sql: |-
+          select registry_tier, count(*) as entries,
+                 count(distinct system_pair) as systems
+          from entries
+          where registry_tier in ('drug', 'registry') and in_ups_reference = 0
+          group by registry_tier

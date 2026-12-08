@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import shutil
 import sqlite3
 import subprocess
 from datetime import datetime, timezone
@@ -31,6 +32,7 @@ from scripts import cluster_stats as cs
 from scripts import proximity_layers as pl
 
 DB_NAME = "proxipdb_browse.db"
+METADATA = Path(__file__).parents[1] / "browser" / "metadata.yml"
 # The browser downloads the whole file on first load. v1.3.0 is ~41 MB (6.5 MB gzipped), of
 # which 13 MB is bound_molecules.moa_evidence; kept in full by decision of 2026-12-07.
 # shortcut: if the Pages smoke test shows a slow first load, null moa_evidence for molecules
@@ -349,6 +351,7 @@ def main(argv: list[str] | None = None) -> Path:
     tables = build_tables(args.src)
     db = write_sqlite(tables, out / DB_NAME)
     write_parquet(tables, out / "parquet")
+    shutil.copy(METADATA, out / METADATA.name)  # the deploy bundle: .db + metadata.yml
     size_mb = db.stat().st_size / 1e6
     for name, t in tables.items():
         print(f"{name:16s} {len(t):>8,} rows  {t.shape[1]:>3} columns")

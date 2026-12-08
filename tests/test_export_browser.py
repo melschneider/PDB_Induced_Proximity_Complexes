@@ -174,3 +174,52 @@ def test_browse_layer_is_safe_to_publish(db):
     assert path.stat().st_size / 1e6 < eb.MAX_DB_MB
     # every foreign key resolves, so no link in the browser leads nowhere
     assert con.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+# --- metadata.yml: the canned queries and the landing text --------------------------
+
+METADATA = Path(__file__).parents[1] / "browser" / "metadata.yml"
+
+
+def _query(con, name, **params):
+    import yaml
+    sql = yaml.safe_load(METADATA.read_text())["databases"]["proxipdb_browse"]["queries"][name]["sql"]
+    cur = con.execute(sql, params)
+    cols = [d[0] for d in cur.description]
+    return [dict(zip(cols, r)) for r in cur.fetchall()]
+
+
+def test_canned_queries_match_the_paper(db):
+    con, _ = db
+    ups = _query(con, "ups_reference_set")
+    assert len(ups) == 402 and len({r["system_pair"] for r in ups}) == 115
+    assert _query(con, "molecular_glues") == [{"entries": 3_476, "subset_rows": 3_676, "entries_with_both": 200,
+                                               "bound_molecules": 12_666, "ups_entries": 217}]
+    assert "8vl9" in {r["pdb_id"] for r in _query(con, "system_structures", system="P40337|Q16878")}
+    a1aci = _query(con, "compound_structures", ccd="a1aci")
+    assert [(r["pdb_id"], r["bm_id"], r["moa_call"], r["moa_rule"]) for r in a1aci] == [("8vl9", "bm1", "glue_like", "G1")]
+    fsc = _query(con, "compound_structures", ccd="FSC")
+    assert (len(fsc), len({r["pdb_id"] for r in fsc})) == (31, 17)
+
+    fam = {r["family"]: (r["compounds"], r["molecules"], r["entries"], r["entries_higher_order"])
+           for r in _query(con, "endogenous_families")}
+    assert fam == {"lipid": (225, 28_387, 2_209, 1_225), "glycan": (52, 3_868, 1_536, 60),
+                   "tetrapyrrole": (54, 33_629, 1_522, 641), "metal cluster": (33, 2_057, 1_061, 1),
+                   "isoprenoid": (96, 10_434, 946, 549), "cofactor": (73, 1_959, 931, 61)}
+
+    nat = _query(con, "natural_glues")
+    per_ccd = {c: len({r["pdb_id"] for r in nat if r["ccd_code"] == c}) for c in ("RAP", "FK5", "FSC")}
+    assert per_ccd == {"RAP": 11, "FK5": 7, "FSC": 17}
+    assert {"2p1n", "2p1o", "2p1q"} <= {r["pdb_id"] for r in nat}
+
+    tiers = {r["registry_tier"]: r["entries"] for r in _query(con, "registry_outside_reference")}
+    assert tiers["drug"] == 810 and tiers["drug"] + tiers["registry"] == 2_122
+
+
+def test_landing_text_names_the_exported_build(db):
+    con, _ = db
+    version, release, data_doi, code_doi, commit = con.execute(
+        "SELECT proxipdb_version, pdb_release_date, data_doi, code_doi, pipeline_git_commit FROM build").fetchone()
+    text = METADATA.read_text()
+    for value in (f"v{version}", release, data_doi, code_doi, commit[:7]):
+        assert value in text, f"metadata.yml does not name {value}: update it for this build"
