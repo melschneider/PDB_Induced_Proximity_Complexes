@@ -12,21 +12,19 @@ description_html: |-
   Data: <a href="https://doi.org/10.5281/zenodo.24837694">10.5281/zenodo.24837694</a> (CC BY 4.0).
   Code: <a href="https://doi.org/10.5281/zenodo.24836338">10.5281/zenodo.24836338</a>,
   <a href="https://github.com/melschneider/PDB_Induced_Proximity_Complexes">GitHub</a>.</p>
-  <ul>
-  <li><strong>Use the modality subsets for degrader work.</strong> Hand-adjudicated precision
+  <p><strong>Use the modality subsets for degrader work.</strong> Hand-adjudicated precision
   (100 entries): structural 83.2%, induced proximity 24.0% overall (broad set 21.7%); the modality
   subsets reach 65&ndash;100% under the induced-proximity reading. Most bridges in the full table
-  are endogenous molecules (lipids, cofactors, glycans) in constitutive complexes.</li>
-  <li><strong>"UPS" means ubiquitin-pathway-annotated, not E3 ligase.</strong> The annotation is a
-  UniProt keyword and admits non-E3 proteins (KRAS, PIN1, OGT, &hellip;).</li>
-  <li><strong>Count entries, not rows of a subset.</strong> The <code>entries</code> table has one
+  are endogenous molecules (lipids, cofactors, glycans) in constitutive complexes.</p>
+  <p><strong>"UPS" means ubiquitin-pathway-annotated, not E3 ligase.</strong> The annotation is a
+  UniProt keyword and admits non-E3 proteins (KRAS, PIN1, OGT, &hellip;).</p>
+  <p><strong>Count entries, not rows of a subset.</strong> The <code>entries</code> table has one
   row per PDB entry; an entry can be in several subsets, and a subset holds only the molecules
   that qualify for it (see <code>bound_molecules</code>). The independent unit for statistics is
-  the system (UPS protein, target), not the structure.</li>
-  <li><strong>The mode-of-action call reads contact geometry.</strong> It agrees with curated
-  PROTAC-DB 3.0 labels in 77.1% over 34 systems; it is not a PROTAC detector.</li>
-  <li>The first load takes several seconds: Python and the 41 MB database run in your browser.</li>
-  </ul>
+  the system (UPS protein, target), not the structure.</p>
+  <p><strong>The mode-of-action call reads contact geometry.</strong> It agrees with curated
+  PROTAC-DB 3.0 labels in 77.1% over 34 systems; it is not a PROTAC detector.</p>
+  <p>The first load takes several seconds: Python and the 41 MB database run in your browser.</p>
   <p>Start here: the worked example <a href="proxipdb_browse/entries/8vl9">8vl9</a> (VHL&ndash;CDO1,
   compound <a href="proxipdb_browse/compounds/A1ACI">A1ACI</a>, bound molecule bm1,
   <code>glue_like</code> by rule G1), the
