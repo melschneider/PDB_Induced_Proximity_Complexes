@@ -15,8 +15,8 @@ code is a new build, not a new version.
 and Parquet: tables `entries`, `bound_molecules`, `compounds`, `systems` and `build`, flat columns only.
 `browser/metadata.yml` gives the Datasette (0.65.6) landing text, column descriptions and seven canned queries. The
 browser is a view of the v1.3.0 data deposit and changes no number; the export run on the unpacked deposit matches
-`outputs/` byte for byte on all 17 inputs. 7 new tests (`tests/test_export_browser.py`) check the database against
-Table 1 of the manuscript and `dataset_numbers.md`. New dependency `pyarrow`; `pyyaml` as a dev dependency.
+`outputs/` byte for byte on all 17 inputs. 8 new tests (`tests/test_export_browser.py`) check the database against
+Table 1 of the manuscript and `dataset_numbers.md`, including every filter link on a query page. New dependency `pyarrow`; `pyyaml` as a dev dependency.
 `assumptions.md` §46.
 
 ## v1.3.1 — 2026-12-04

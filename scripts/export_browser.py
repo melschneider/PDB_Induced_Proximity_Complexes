@@ -140,6 +140,9 @@ def build_entries(df: pd.DataFrame, pisa: pd.DataFrame, bm: pd.DataFrame,
     mol_layer = bm["ccd_code"].map(layers["layer"])
     for lay in pl.LAYERS:  # layer_designed is the designed-scope flag of the entry
         out[f"layer_{lay}"] = out["pdb_id"].isin(bm.loc[mol_layer == lay, "pdb_id"])
+    endo = bm[mol_layer == "endogenous"].assign(family=bm["ccd_code"].map(layers["family"]))
+    out["endogenous_families"] = out["pdb_id"].map(
+        endo.groupby("pdb_id")["family"].agg(lambda s: _join(sorted(set(s.dropna())))))
 
     for flag, ids in subsets.items():
         out[flag] = out["pdb_id"].isin(ids)

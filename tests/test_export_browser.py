@@ -5,9 +5,12 @@ dataset_numbers.md §0b, §1, §2, §3, §4a). It reads a build from ``PROXIPDB_
 (default ``outputs/``), so it can be pointed at the unpacked Zenodo deposit, and is skipped
 when no build is present.
 """
+import html
 import os
+import re
 import sqlite3
 from pathlib import Path
+from urllib.parse import parse_qsl
 
 import pandas as pd
 import pytest
@@ -61,6 +64,7 @@ def test_entry_flags_systems_and_unassigned_key():
     # a peptide is not one of the three modalities, so it is not in the reference set
     assert e.loc["2bbb", "in_peptide_ups"] and not e.loc["2bbb", "in_ups_reference"]
     assert e.loc["1aaa", "layer_designed"] and e.loc["1aaa", "layer_endogenous"]
+    assert e.loc["1aaa", "endogenous_families"] == "lipid" and pd.isna(e.loc["2bbb", "endogenous_families"])
     assert e.loc["1aaa", "moa_rule"] == "G1" and e.loc["1aaa", "pisa_interface_area"] == 812.5
     assert pd.isna(e.loc["1aaa", "resolution"])
     assert e.loc["1aaa", "system_pair"] == "Q96SW2|P11111" and e.loc["1aaa", "has_ups_target_split"]
@@ -181,9 +185,13 @@ def test_browse_layer_is_safe_to_publish(db):
 METADATA = Path(__file__).parents[1] / "browser" / "metadata.yml"
 
 
-def _query(con, name, **params):
+def _queries():
     import yaml
-    sql = yaml.safe_load(METADATA.read_text())["databases"]["proxipdb_browse"]["queries"][name]["sql"]
+    return yaml.safe_load(METADATA.read_text())["databases"]["proxipdb_browse"]["queries"]
+
+
+def _query(con, name, **params):
+    sql = _queries()[name]["sql"]
     cur = con.execute(sql, params)
     cols = [d[0] for d in cur.description]
     return [dict(zip(cols, r)) for r in cur.fetchall()]
@@ -195,7 +203,10 @@ def test_canned_queries_match_the_paper(db):
     assert len(ups) == 402 and len({r["system_pair"] for r in ups}) == 115
     assert _query(con, "molecular_glues") == [{"entries": 3_476, "subset_rows": 3_676, "entries_with_both": 200,
                                                "bound_molecules": 12_666, "ups_entries": 217}]
-    assert "8vl9" in {r["pdb_id"] for r in _query(con, "system_structures", system="P40337|Q16878")}
+    vhl_cdo1 = {r["pdb_id"] for r in _query(con, "system_structures", system_pair="P40337|Q16878")}
+    assert "8vl9" in vhl_cdo1
+    # either order, and stray spaces, find the same system
+    assert {r["pdb_id"] for r in _query(con, "system_structures", system_pair="Q16878 | P40337")} == vhl_cdo1
     a1aci = _query(con, "compound_structures", ccd="a1aci")
     assert [(r["pdb_id"], r["bm_id"], r["moa_call"], r["moa_rule"]) for r in a1aci] == [("8vl9", "bm1", "glue_like", "G1")]
     fsc = _query(con, "compound_structures", ccd="FSC")
@@ -208,12 +219,40 @@ def test_canned_queries_match_the_paper(db):
                    "isoprenoid": (96, 10_434, 946, 549), "cofactor": (73, 1_959, 931, 61)}
 
     nat = _query(con, "natural_glues")
-    per_ccd = {c: len({r["pdb_id"] for r in nat if r["ccd_code"] == c}) for c in ("RAP", "FK5", "FSC")}
-    assert per_ccd == {"RAP": 11, "FK5": 7, "FSC": 17}
+    per_ccd = {c: len({r["pdb_id"] for r in nat if r["ccd_code"] == c})
+               for c in ("RAP", "RAD", "ARD", "FK5", "FSC", "CW1", "CX7")}
+    assert per_ccd == {"RAP": 11, "RAD": 2, "ARD": 2, "FK5": 7, "FSC": 17, "CW1": 1, "CX7": 1}
     assert {"2p1n", "2p1o", "2p1q"} <= {r["pdb_id"] for r in nat}
 
     tiers = {r["registry_tier"]: r["entries"] for r in _query(con, "registry_outside_reference")}
-    assert tiers["drug"] == 810 and tiers["drug"] + tiers["registry"] == 2_122
+    assert tiers == {"drug": 810, "registry": 1_312}
+
+
+def test_links_on_query_pages_show_the_rows_they_count(db):
+    """Each family link of the endogenous query opens exactly that family's entries; the
+    registry links open the tiers the description counts. Filters as Datasette applies them:
+    __contains is LIKE '%value%', = is equality."""
+    con, _ = db
+
+    def links(query):
+        html_text = html.unescape(_queries()[query]["description_html"])
+        return [dict(parse_qsl(h)) for h in re.findall(r'href="entries\?([^"]+)"', html_text)]
+
+    def count(where, *args):
+        return con.execute(f"SELECT count(*) FROM entries WHERE {where}", args).fetchone()[0]
+
+    families = {r["family"]: r["entries"] for r in _query(con, "endogenous_families")}
+    shown = {f["endogenous_families__contains"]:
+             count("endogenous_families LIKE ?", f"%{f['endogenous_families__contains']}%")
+             for f in links("endogenous_families")}
+    assert shown == families
+
+    counts = []
+    for f in links("registry_outside_reference"):
+        tiers = (f.get("registry_tier__in") or f["registry_tier"]).split(",")
+        counts.append(count(f"in_ups_reference = ? AND registry_tier IN ({','.join('?' * len(tiers))})",
+                            int(f["in_ups_reference"]), *tiers))
+    assert counts == [810, 1_312, 2_122]
 
 
 def test_landing_text_names_the_exported_build(db):

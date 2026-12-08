@@ -3960,7 +3960,9 @@ PROXIPDB_BUILD_DIR=<unpacked Zenodo deposit>/outputs uv run pytest tests/test_ex
   two-most-contacting fallback.
 - **Layer flags** (`layer_designed` = the designed-scope flag, `layer_endogenous`, `layer_additive`,
   `layer_recurrent`) come from `proximity_layers.layer_table` on the verdict table, so they equal §43 and
-  `dataset_numbers.md` §4a.
+  `dataset_numbers.md` §4a. `endogenous_families` lists the families of an entry's endogenous bridging molecules
+  (`"lipid; glycan"`), so the family links of the endogenous query can filter `entries`; per family it gives the
+  same entry count as that query.
 - **`n_protein_entities`** counts interacting protein entities, the definition of the "2 → 7,707; ≥ 3 → 3,414"
   line of `dataset_numbers.md` §2. Distinct accessions give 6,368 / 3,240 (1,513 entries with one accession).
 - **Size.** 41.1 MB (6.5 MB gzipped), of which 13.4 MB is `bound_molecules.moa_evidence`, kept in full by decision of
@@ -3972,12 +3974,14 @@ PROXIPDB_BUILD_DIR=<unpacked Zenodo deposit>/outputs uv run pytest tests/test_ex
   and the canned queries; the 1.0 alphas move queries to `datasette.yaml` and ship about weekly. 0.65 truncates a
   canned query at 1,000 rows, so the glue and registry queries return counts and link to the filtered table view.
   Links in `metadata.yml` are relative, because Datasette Lite serves the app under a per-tab prefix.
+  `entries` and `bound_molecules` open sorted by `pdb_id` descending (`sort_desc`), which puts recent depositions
+  first; PDB IDs are only roughly chronological. The system query accepts a pair in either order.
 - **Foreign keys** (`bound_molecules.pdb_id` → `entries`, `bound_molecules.ccd_code` → `compounds`,
   `entries.system_pair` → `systems`) give Datasette's row links; FTS5 tables `entries_fts` and `compounds_fts` give
   search. `PRAGMA foreign_key_check` is empty on v1.3.0.
 
-**Tests.** `tests/test_export_browser.py` (7): three on fixtures (subset and layer flags, the singleton system key,
+**Tests.** `tests/test_export_browser.py` (8): three on fixtures (subset and layer flags, the singleton system key,
 the refusals, an object column of Python bools stored as 0/1 rather than as text), and four on the build (skipped
 when absent): every Table 1 count of the manuscript, the entry-level calls and G1 count, the layers, the 8vl9 example,
-every canned query against `dataset_numbers.md`, and the landing text against the exported build stamp. The last
+every canned query against `dataset_numbers.md`, every filter link on a query page against the count it stands for, and the landing text against the exported build stamp. The last
 test fails when a new build is exported with the landing text of the old one.
