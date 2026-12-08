@@ -7,6 +7,18 @@ Version numbers apply to the **code and schema**. A rebuild on a later PDB relea
 code is a new build, not a new version.
 
 ---
+## Unreleased — browse layer
+
+### Added — a read-only browser over the deposited build (2026-12-07)
+
+`scripts/export_browser.py` exports a deposited build to `proxipdb_browse.db` (SQLite, FTS5 search, foreign keys)
+and Parquet: tables `entries`, `bound_molecules`, `compounds`, `systems` and `build`, flat columns only.
+`browser/metadata.yml` gives the Datasette (0.65.6) landing text, column descriptions and seven canned queries. The
+browser is a view of the v1.3.0 data deposit and changes no number; the export run on the unpacked deposit matches
+`outputs/` byte for byte on all 17 inputs. 7 new tests (`tests/test_export_browser.py`) check the database against
+Table 1 of the manuscript and `dataset_numbers.md`. New dependency `pyarrow`; `pyyaml` as a dev dependency.
+`assumptions.md` §46.
+
 ## v1.3.1 — 2026-12-04
 
 Documentation only; no code change. The v1.3.0 release was tagged with the documentation of an earlier run.
