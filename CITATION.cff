@@ -30,9 +30,6 @@ version: 1.4.0
 doi: 10.5281/zenodo.24836337               # concept DOI: all versions, resolves to the latest
 identifiers:
   - type: doi
-    value: 10.5281/zenodo.25014304
-    description: Dataset snapshot v1.3.0 with the browse layer (SQLite and Parquet; data unchanged)
-  - type: doi
     value: 10.5281/zenodo.24840139
     description: Code v1.3.1 (documentation of the v1.3.0 build; no code change)
   - type: doi
@@ -40,7 +37,7 @@ identifiers:
     description: Code v1.3.0, which produced the dataset snapshot
   - type: doi
     value: 10.5281/zenodo.24837694
-    description: Dataset snapshot v1.3.0, PDB release 2026-12-02
+    description: Dataset snapshot v1.3.0, PDB release 2026-12-02, with the browse layer of code v1.4.0
 repository-code: "https://github.com/melschneider/PDB_Induced_Proximity_Complexes"
 license: MIT
 keywords:
