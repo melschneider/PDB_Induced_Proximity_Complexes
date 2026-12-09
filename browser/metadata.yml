@@ -21,7 +21,8 @@ description_html: |-
   <a href="https://doi.org/10.5281/zenodo.24837694">data deposit</a> as CSV and pickle files,
   together with the executed construction pipeline and analysis notebooks. The notebooks, also in
   the <a href="https://github.com/melschneider/PDB_Induced_Proximity_Complexes">GitHub
-  repository</a>, guide step by step through the pipeline and every analysis.</p>
+  repository</a>, guide step by step through the pipeline and every analysis. The browse layer itself (SQLite and
+  Parquet) is archived at <a href="https://doi.org/10.5281/zenodo.25014304">10.5281/zenodo.25014304</a>.</p>
   <p><strong>What the paper shows, and where to look here.</strong></p>
   <p>&bull; An entry is kept only when one physical copy of a ligand contacts two or more distinct
   proteins: 11,121 entries holding 114,054 bound molecules of 3,000 bridging compounds

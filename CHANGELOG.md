@@ -7,7 +7,7 @@ Version numbers apply to the **code and schema**. A rebuild on a later PDB relea
 code is a new build, not a new version.
 
 ---
-## Unreleased — browse layer
+## v1.4.0 — 2026-12-09 — browse layer
 
 ### Added — a read-only browser over the deposited build (2026-12-07)
 

@@ -25,10 +25,13 @@ authors:
     affiliation: >-
       European Molecular Biology Laboratory, European Bioinformatics Institute
       (EMBL-EBI), Wellcome Genome Campus, Hinxton, Cambridge CB10 1SD, United Kingdom
-version: 1.3.1
+version: 1.4.0
 # date-released: YYYY-MM-DD        # the date of the GitHub release (step 4)
 doi: 10.5281/zenodo.24836337               # concept DOI: all versions, resolves to the latest
 identifiers:
+  - type: doi
+    value: 10.5281/zenodo.25014304
+    description: Dataset snapshot v1.3.0 with the browse layer (SQLite and Parquet; data unchanged)
   - type: doi
     value: 10.5281/zenodo.24840139
     description: Code v1.3.1 (documentation of the v1.3.0 build; no code change)
