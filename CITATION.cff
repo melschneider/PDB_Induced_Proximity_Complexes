@@ -30,6 +30,9 @@ version: 1.4.0
 doi: 10.5281/zenodo.24836337               # concept DOI: all versions, resolves to the latest
 identifiers:
   - type: doi
+    value: 10.5281/zenodo.25016831
+    description: Code v1.4.0, which adds the browser export
+  - type: doi
     value: 10.5281/zenodo.24840139
     description: Code v1.3.1 (documentation of the v1.3.0 build; no code change)
   - type: doi
