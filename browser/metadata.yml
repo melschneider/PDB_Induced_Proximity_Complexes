@@ -29,7 +29,9 @@ description_html: |-
   &bull; Every bound molecule has a mode-of-action call read from the ligand atoms each protein
   contacts, independently of molecular weight; it agrees with curated labels for 77.1% of 34
   independent systems (<a href="proxipdb_browse/table2_moa_rules">Table 2: calls by rule</a>,
-  <a href="proxipdb_browse/bound_molecules">bound_molecules</a>).<br>
+  <a href="proxipdb_browse/bound_molecules">bound_molecules</a>). Two checks of the call:
+  <a href="proxipdb_browse/size_check_exceptions">entries under 600 Da not called glue_like</a>
+  and <a href="proxipdb_browse/compound_call_conflicts">same compound, different calls</a>.<br>
   &bull; Most bridging molecules (95,785) belong to cofactors, lipids, glycans and other compounds
   common across the PDB (<a href="proxipdb_browse/proximity_layers">bridging chemistry by
   layer</a>, <a href="proxipdb_browse/endogenous_families">endogenous bridges by family</a>).<br>
@@ -431,6 +433,52 @@ databases:
           from entries
           group by moa_call, moa_basis, moa_rule
           order by moa_call desc, entries desc
+      size_check_exceptions:
+        title: "Size check: entries under 600 Da not called glue_like (190 entries)"
+        description_html: |-
+          <p>Unit: entries. Weight is not an input to the mode-of-action call, so the size label
+          is an internal check: an entry whose bridging compounds are all lighter than 600 Da
+          (<code>size_excluded_bivalency</code>) is expected to be called <code>glue_like</code>.
+          Of 7,389 such entries, 7,199 (97.4%) are. These are the 190 exceptions: 114
+          <code>bivalent_like</code> and 76 <code>ambiguous</code>, 49 of which lack ligand-atom
+          data (<code>no_ligand_atoms</code>). Each row shows the entry, its call, the basis and
+          rule, the bound molecule and compound the call rests on with its weight and the
+          numbers the rule read, the entry's other bridging compounds and its proteins.</p>
+          <p>As a table: <a href="entries?size_excluded_bivalency=1&amp;moa_call__not=glue_like">entries</a></p>
+        sql: |-
+          select e.pdb_id, e.moa_call, e.moa_basis, e.moa_rule, e.moa_bm_id, e.moa_ccd_code,
+                 c.compound_name, c.weight, b.moa_evidence, e.bridging_ccds, e.uniprot_names, e.title
+          from entries e
+          left join bound_molecules b on b.pdb_id = e.pdb_id and b.bm_id = e.moa_bm_id
+          left join compounds c on c.ccd_code = e.moa_ccd_code
+          where e.size_excluded_bivalency = 1 and e.moa_call != 'glue_like'
+          order by e.moa_call, e.moa_basis, e.pdb_id desc
+      compound_call_conflicts:
+        title: Same compound, different calls
+        description_html: |-
+          <p>Unit: compounds. The call is made per bound molecule, so one compound can be called
+          differently in different structures, or in the same one. Each row is a compound seen in
+          two or more structures whose bound molecules carry more than one label: its name, layer
+          and scope verdict, the structures and molecules it bridges, and how many structures hold
+          a molecule of each label (a structure can count under two labels).
+          <code>both_decided</code> marks compounds with both <code>glue_like</code> and
+          <code>bivalent_like</code> molecules. In the designed scope, 62 of 457 compounds seen in
+          two or more structures (13.6%) carry both decided labels and 89 (19.5%) more than one
+          label of any kind; over all bridging compounds, 256 of 908 (28.2%) carry both, dominated
+          by N-acetylglucosamine, lipids and cofactors. To see each molecule of a compound, use
+          <a href="compound_structures">Every structure of one compound</a> with its CCD code.</p>
+        sql: |-
+          select b.ccd_code, c.compound_name, c.layer, c.is_designed_chemistry,
+                 count(distinct b.pdb_id) as structures,
+                 count(*) as molecules,
+                 count(distinct case when b.moa_call = 'glue_like' then b.pdb_id end) as structures_glue_like,
+                 count(distinct case when b.moa_call = 'bivalent_like' then b.pdb_id end) as structures_bivalent_like,
+                 count(distinct case when b.moa_call = 'ambiguous' then b.pdb_id end) as structures_ambiguous,
+                 max(b.moa_call = 'glue_like') and max(b.moa_call = 'bivalent_like') as both_decided
+          from bound_molecules b join compounds c on c.ccd_code = b.ccd_code
+          group by b.ccd_code
+          having count(distinct b.pdb_id) >= 2 and count(distinct b.moa_call) > 1
+          order by c.is_designed_chemistry desc, both_decided desc, structures desc
       proximity_layers:
         title: Bridging chemistry by layer
         description_html: |-

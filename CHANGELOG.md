@@ -21,7 +21,8 @@ Table 1 of the manuscript and `dataset_numbers.md`, including every filter link 
 
 The browser lists the six modality subsets first (glues, bivalent molecules, hooks and their UPS-filtered sets,
 read from the new table `subset_rows`, the deposited subset files as one table), then peptides and macrocycles as
-bridging molecules, then queries that reproduce Table 1, Table 2 and the layer counts of Figure 7. The landing page
+bridging molecules, then queries that reproduce Table 1, Table 2 and the layer counts of Figure 7, and the two checks of the call (size-excluded
+entries not called `glue_like`; same compound, different calls). The landing page
 links each main result of the paper to the query that shows it and points to the full tables and the executed
 notebooks of the deposit.
 

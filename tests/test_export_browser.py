@@ -250,6 +250,17 @@ def test_canned_queries_match_the_paper(db):
     assert table2 == {("atom_geometry", "G1"): 7_806, ("atom_geometry", "G2"): 653, ("atom_geometry", "G3"): 1_939,
                       ("atom_geometry", "B1"): 183, ("atom_geometry", "B2"): 100, ("atom_geometry", "B3"): 283,
                       ("secondary_evidence", ""): 17, ("inconclusive", ""): 85, ("no_ligand_atoms", ""): 55}
+    # the two checks of the call (dataset_numbers.md §3 and §14a)
+    size = pd.DataFrame(_query(con, "size_check_exceptions"))
+    assert len(size) == 190 and size["moa_call"].value_counts().to_dict() == {"bivalent_like": 114, "ambiguous": 76}
+    assert (size["moa_basis"] == "no_ligand_atoms").sum() == 49
+    conflicts = pd.DataFrame(_query(con, "compound_call_conflicts"))
+    designed = conflicts[conflicts["is_designed_chemistry"] == 1]
+    assert (len(designed), int(designed["both_decided"].sum()), int(conflicts["both_decided"].sum())) == (89, 62, 256)
+    assessed = _n(con, "SELECT count(*) FROM (SELECT ccd_code FROM bound_molecules GROUP BY ccd_code "
+                       "HAVING count(DISTINCT pdb_id) >= 2) a JOIN compounds c USING (ccd_code) WHERE c.is_designed_chemistry")
+    assert assessed == 457
+
     # layers (dataset_numbers.md §4a): entries, only, molecules, compounds
     layers = {r["layer"]: (r["entries"], r["entries_only"], r["molecules"], r["compounds"])
               for r in _query(con, "proximity_layers")}

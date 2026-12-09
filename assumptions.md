@@ -3983,7 +3983,10 @@ PROXIPDB_BUILD_DIR=<unpacked Zenodo deposit>/outputs uv run pytest tests/test_ex
   largest query, the glues, returns 3,476) and `sql_time_limit_ms` to 5,000 (Pyodide runs SQLite several times
   slower than CPython; the heaviest queries take 120-160 ms in CPython). In 0.65 these settings can only be passed
   where Datasette Lite constructs Datasette. Every subset query also links to the same rows as a table view.
-  Three queries reproduce the manuscript's Table 1, Table 2 and the layer counts of Figure 7 from the tables.
+  Three queries reproduce the manuscript's Table 1, Table 2 and the layer counts of Figure 7 from the tables, and two
+  show the checks of the call: the 190 size-excluded entries not called `glue_like` (`moa_analysis.size_flag_validation`)
+  and compounds whose bound molecules carry different calls (`ccd_label_conflicts`, counted on `bound_molecules`: 62 of
+  457 in the designed scope, 256 of 908 overall, both decided labels).
   Links in `metadata.yml` are relative, because Datasette Lite serves the app under a per-tab prefix.
   `entries` and `bound_molecules` open sorted by `pdb_id` descending (`sort_desc`), which puts recent depositions
   first; PDB IDs are only roughly chronological. The system query accepts a pair in either order.
