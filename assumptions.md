@@ -3972,7 +3972,7 @@ PROXIPDB_BUILD_DIR=<unpacked Zenodo deposit>/outputs uv run pytest tests/test_ex
   same entry count as that query.
 - **`n_protein_entities`** counts interacting protein entities, the definition of the "2 → 7,707; ≥ 3 → 3,414"
   line of `dataset_numbers.md` §2. Distinct accessions give 6,368 / 3,240 (1,513 entries with one accession).
-- **Size.** 41.1 MB (6.5 MB gzipped), of which 13.4 MB is `bound_molecules.moa_evidence`, kept in full by decision of
+- **Size.** 42.2 MB (41.1 MB before `subset_rows` and `endogenous_families`), of which 13.4 MB is `bound_molecules.moa_evidence`, kept in full by decision of
   2026-12-07. The fallback, if the browser loads too slowly, is to null the evidence of molecules that are in no
   subset and do not decide their entry's call (~28 MB). `MAX_DB_MB = 45`.
 - **Never published:** `site_sequence` (PhosphoSitePlus licence) and anything from `external_data/`. The export

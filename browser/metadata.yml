@@ -55,7 +55,7 @@ description_html: |-
   unit for statistics is the system pair (UPS protein, target), not the structure.</p>
   <p><strong>The mode-of-action call reads contact geometry.</strong> It agrees with curated
   PROTAC-DB 3.0 labels in 77.1% over 34 systems; it is not a PROTAC detector.</p>
-  <p>The first load takes several seconds: Python and the 41 MB database run in your browser.</p>
+  <p>The first load takes several seconds: Python and the 42 MB database run in your browser.</p>
   <p>Start here: the worked example <a href="proxipdb_browse/entries/8vl9">8vl9</a> (VHL&ndash;CDO1,
   compound <a href="proxipdb_browse/compounds/A1ACI">A1ACI</a>, bound molecule bm1,
   <code>glue_like</code> by rule G1), the
