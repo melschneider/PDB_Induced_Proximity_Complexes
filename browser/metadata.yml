@@ -39,7 +39,7 @@ description_html: |-
   (<a href="proxipdb_browse/ups_reference_set">UPS reference set</a>).<br>
   &bull; Per independent system, interface area does not differ between glues and PROTACs
   (r = 0.20, adjusted p = 0.13), although per structure it appears significant; the distribution
-  of hydrogen bonds does differ (r = 0.62, adjusted p = 3.4 &times; 10<sup>&minus;6</sup>). These
+  of hydrogen bonds does differ (r = 0.62, adjusted p = 3.4 &times; 10⁻⁶). These
   statistics need the per-residue data of the deposit: notebook
   <code>binding_site_analysis</code> and <code>binding_site_clustered_statistics.csv</code>.</p>
   <p><strong>Use the modality subsets for degrader work.</strong> Hand-adjudicated precision
