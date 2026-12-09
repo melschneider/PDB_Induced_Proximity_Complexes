@@ -47,6 +47,8 @@ different.
 │   ├── ubiquitination_analysis.ipynb                      # Ubiquitination site analysis
 │   ├── keyword_search_comparison.ipynb                    # Keyword recall benchmark
 │   └── external_validation.ipynb                          # External gold-standard benchmark (new)
+├── browser/
+│   └── metadata.yml                                       # Datasette 0.65.6 landing text + canned queries
 ├── scripts/
 │   ├── pdbe_conservation_data_retrieval.py                # Class: PDBConservationRetriever
 │   ├── pdbe_pisa_data_retrieval.py                        # PISA data retrieval functions
@@ -64,6 +66,7 @@ different.
 │   ├── modality_sets.py                                   # Modality frames for the analysis notebooks (v1.2)
 │   ├── moa_analysis.py                                    # Checks of the mechanism call (v1.2)
 │   ├── precision_audit.py                                 # Hand-adjudicated precision (new)
+│   ├── export_browser.py                                  # Browse layer: deposit → SQLite + Parquet (assumptions §46)
 │   └── plot_style.py                                      # Shared publication figure style
 ├── tests/                                                 # Unit test suite (pytest) — 148 tests in v1.1, +262 in v1.2
 │   ├── test_pisa_logic.py
@@ -490,6 +493,7 @@ uv run pytest tests/ -v
 | `test_notebook_text_run6.py` | 9 | Notebook text and cells: TOC and sentence de-duplication, stale-note removal, no hard-coded target counts, `_exclusion_reason`, SNAPSHOT keys, `restrict_to_ccds`, Figure 5 scope |
 | `test_moa_analysis.py` | 12 | Modality loader (refuses v1.1 files), size-flag validation, CCD label conflicts |
 | `test_uniprot_names.py` | 6 | The UniProt entry-names file |
+| `test_export_browser.py` | 9 | The browse layer (`assumptions.md` §46): flags, subset rows, refusals (`site_sequence`, nested cells, count vs `SNAPSHOT.json`), SQLite types and FTS; on a build (skipped without one): Tables 1 and 2, the layers, every canned query and filter link, the landing text against the build stamp |
 
 **Before adding a test, read `assumptions.md` §20.** The suite peaked at 477 during v1.1 and was
 cut to 148 against an explicit criterion: a test earns its place by guarding an external contract,

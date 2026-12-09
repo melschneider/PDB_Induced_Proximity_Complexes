@@ -625,6 +625,18 @@ for p in sorted(glob.glob("notebooks/*.ipynb")):
 EOF
 ```
 
+**Browser export (after the data deposit).** The browser is built from the unpacked Zenodo deposit, not from
+`outputs/`, so it shows exactly what is cited (`assumptions.md` §46):
+
+```bash
+uv run python -m scripts.export_browser --src <deposit>/outputs --out browser_export
+PROXIPDB_BUILD_DIR=<deposit>/outputs uv run pytest tests/test_export_browser.py -q
+```
+
+For a new build, first update the version, release, commit and DOIs in `browser/metadata.yml` and the counts its
+descriptions and the tests quote, from `dataset_numbers.md`; the landing-text test fails until you do. Then copy
+`browser_export/proxipdb_browse.db` and `metadata.yml` into the Pages repository.
+
 ---
 
 ## 10. Reproducibility: what a build actually needs

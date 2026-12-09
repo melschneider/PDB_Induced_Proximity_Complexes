@@ -12,6 +12,8 @@ protein entities. That is the test metadata alone cannot make.
 2026-12-02 · **11,121 validated entries** (7,822 with ≥ 2 contact residues per protein) · 114,054 bound
 molecules · 3,000 bridging compounds. Authoritative counts for any build are in `outputs/SNAPSHOT.json`.
 
+**Browse online, without installing anything:** https://melschneider.github.io/proxipdb-browser/ (a read-only view of the v1.3.0 data deposit).
+
 Two of the unreleased changes move the build, so a build made before 2026-11-30 is not comparable entry for
 entry:
 

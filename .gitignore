@@ -1,5 +1,6 @@
 # additional directories and files to ignore
 outputs/
+browser_export/
 .idea/
 .vscode/
 .DS_Store
