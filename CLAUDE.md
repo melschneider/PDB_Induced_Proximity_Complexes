@@ -493,6 +493,7 @@ uv run pytest tests/ -v
 | `test_notebook_text_run6.py` | 9 | Notebook text and cells: TOC and sentence de-duplication, stale-note removal, no hard-coded target counts, `_exclusion_reason`, SNAPSHOT keys, `restrict_to_ccds`, Figure 5 scope |
 | `test_moa_analysis.py` | 12 | Modality loader (refuses v1.1 files), size-flag validation, CCD label conflicts |
 | `test_uniprot_names.py` | 6 | The UniProt entry-names file |
+| `test_export_browser.py` | 9 | The browse layer (`assumptions.md` §46): flags, subset rows, refusals (`site_sequence`, nested cells, count vs `SNAPSHOT.json`), SQLite types and FTS; on a build (skipped without one): Tables 1 and 2, the layers, every canned query and filter link, the landing text against the build stamp |
 
 **Before adding a test, read `assumptions.md` §20.** The suite peaked at 477 during v1.1 and was
 cut to 148 against an explicit criterion: a test earns its place by guarding an external contract,
