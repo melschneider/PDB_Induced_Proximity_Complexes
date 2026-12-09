@@ -3943,6 +3943,7 @@ PROXIPDB_BUILD_DIR=<unpacked Zenodo deposit>/outputs uv run pytest tests/test_ex
 | `bound_molecules` | 114,054 | `bound_molecule_moa`, as deposited | one bridging bound molecule |
 | `compounds` | 3,000 | `compound_summary`, `compound_designed_chemistry`, `compound_ligand_class` | one bridging CCD |
 | `systems` | 3,443 | `cluster_stats.e3_target_pair_key` over `entries` | one cluster key |
+| `subset_rows` | 5,711 | the ten subset files | one subset row (subset, entry) |
 | `build` | 1 | `SNAPSHOT.json`, the DOIs, the SHA-256 of every input | the build |
 
 **Decisions.**
@@ -3954,6 +3955,12 @@ PROXIPDB_BUILD_DIR=<unpacked Zenodo deposit>/outputs uv run pytest tests/test_ex
   `in_glue` = small ∪ large, and `in_ups_reference` = glue ∪ PROTAC ∪ hook (UPS-filtered; peptide excluded, as in
   `modality_sets.load_modality_frames`). Because `entries` has one row per entry, a count over it is a count of
   distinct `pdb_id`; the subset row and molecule counts come from `bound_molecules`.
+- **`subset_rows` is the deposited subset files, flat.** A subset row holds only its own molecules, with the call
+  re-derived from them, which can differ from the entry-level call of `entries`; it is copied from the files, not
+  reconstructed. The UPS filter keeps or drops whole rows (a protein contacting the row's molecule carries the
+  annotation), so on v1.3.0 every UPS-filtered row holds the same molecules and call as the broad row of its entry
+  (checked for all four subsets). `moa_rule` is read from `bound_molecules` for the row's deciding molecule. The six
+  subset queries, which head the query list, read this table.
 - **`system_pair` is computed on `df_final_all`.** On v1.3.0 it equals the key computed on the pruned subset rows for
   every UPS entry (0 mismatches), giving the same 115 systems. `systems` covers the whole database; the reference
   set is `n_ups_reference > 0`. `has_ups_target_split` marks keys that are a (UPS, target) pair rather than the
@@ -3972,7 +3979,11 @@ PROXIPDB_BUILD_DIR=<unpacked Zenodo deposit>/outputs uv run pytest tests/test_ex
   raises on a `site_sequence` column, a duplicate key, or an entry count that differs from `SNAPSHOT.json`.
 - **Datasette is pinned to 0.65.6** (`?ref=0.65.6`). In 0.65 `browser/metadata.yml` carries both the descriptions
   and the canned queries; the 1.0 alphas move queries to `datasette.yaml` and ship about weekly. 0.65 truncates a
-  canned query at 1,000 rows, so the glue and registry queries return counts and link to the filtered table view.
+  canned query at 1,000 rows by default; the Pages copy of `webworker.js` sets `max_returned_rows` to 5,000 (the
+  largest query, the glues, returns 3,476) and `sql_time_limit_ms` to 5,000 (Pyodide runs SQLite several times
+  slower than CPython; the heaviest queries take 120-160 ms in CPython). In 0.65 these settings can only be passed
+  where Datasette Lite constructs Datasette. Every subset query also links to the same rows as a table view.
+  Three queries reproduce the manuscript's Table 1, Table 2 and the layer counts of Figure 7 from the tables.
   Links in `metadata.yml` are relative, because Datasette Lite serves the app under a per-tab prefix.
   `entries` and `bound_molecules` open sorted by `pdb_id` descending (`sort_desc`), which puts recent depositions
   first; PDB IDs are only roughly chronological. The system query accepts a pair in either order.
@@ -3980,8 +3991,8 @@ PROXIPDB_BUILD_DIR=<unpacked Zenodo deposit>/outputs uv run pytest tests/test_ex
   `entries.system_pair` → `systems`) give Datasette's row links; FTS5 tables `entries_fts` and `compounds_fts` give
   search. `PRAGMA foreign_key_check` is empty on v1.3.0.
 
-**Tests.** `tests/test_export_browser.py` (8): three on fixtures (subset and layer flags, the singleton system key,
+**Tests.** `tests/test_export_browser.py` (9): three on fixtures (subset and layer flags, the singleton system key,
 the refusals, an object column of Python bools stored as 0/1 rather than as text), and four on the build (skipped
 when absent): every Table 1 count of the manuscript, the entry-level calls and G1 count, the layers, the 8vl9 example,
-every canned query against `dataset_numbers.md`, every filter link on a query page against the count it stands for, and the landing text against the exported build stamp. The last
+every canned query against `dataset_numbers.md` and Tables 1 and 2 of the manuscript, the order of the query list, every filter link on a query page against the count it stands for, and the landing text against the exported build stamp. The last
 test fails when a new build is exported with the landing text of the old one.

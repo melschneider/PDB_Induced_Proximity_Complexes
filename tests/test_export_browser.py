@@ -77,6 +77,23 @@ def test_entry_flags_systems_and_unassigned_key():
     assert pd.isna(lone["accession_a"]) and pd.isna(lone["uniprot_url_a"])
 
 
+def test_subset_rows_keep_their_own_molecules_and_rule():
+    """Rows are copied from the subset files with their own molecules (an entry's other molecules
+    are not in the row), and a row's rule is that of its own deciding molecule."""
+    def frame(bm_ids, ccds, calls, moa_bm, moa_call):
+        return pd.DataFrame({"pdb_id": ["1aaa"], "subset_bm_ids": [bm_ids], "subset_ccd_codes": [ccds],
+                             "subset_moa_calls": [calls], "moa_call": [moa_call], "moa_basis": ["atom_geometry"],
+                             "moa_bm_id": [moa_bm], "moa_ccd_code": [ccds[0]], "size_excluded_bivalency": [False]})
+    frames = {"in_bivalent": frame(["bm1", "bm2"], ["AAA", "BBB"], ["glue_like", "bivalent_like"], "bm2", "bivalent_like"),
+              "in_protac_ups": frame(["bm1"], ["AAA"], ["glue_like"], "bm1", "glue_like"),
+              "in_peptide_ups": frame(["bm1"], ["AAA"], ["glue_like"], "bm1", "glue_like").iloc[0:0]}
+    bm = pd.DataFrame({"pdb_id": ["1aaa", "1aaa"], "bm_id": ["bm1", "bm2"], "moa_rule": ["G1", "B1"]})
+    rows = eb.build_subset_rows(frames, bm).set_index("subset")
+    assert rows.loc["bivalent", ["n_molecules", "subset_bm_ids", "moa_rule", "modality"]].tolist() == [2, "bm1; bm2", "B1", "bivalent"]
+    assert rows.loc["protac_ups", ["n_molecules", "moa_rule", "modality", "ups"]].tolist() == [1, "G1", "bivalent", True]
+    assert "peptide_ups" not in rows.index  # an empty subset file gives no rows
+
+
 def test_check_tables_refuses_licensed_nested_and_miscounted():
     ok = {"entries": pd.DataFrame({"pdb_id": ["1aaa"]})}
     eb.check_tables(ok, {"n_validated_min1res": 1})
@@ -201,8 +218,43 @@ def test_canned_queries_match_the_paper(db):
     con, _ = db
     ups = _query(con, "ups_reference_set")
     assert len(ups) == 402 and len({r["system_pair"] for r in ups}) == 115
-    assert _query(con, "molecular_glues") == [{"entries": 3_476, "subset_rows": 3_676, "entries_with_both": 200,
-                                               "bound_molecules": 12_666, "ups_entries": 217}]
+
+    # the subset queries, first in the list: one row per entry
+    sizes = {q: len(_query(con, q)) for q in ("glues", "bivalent_molecules", "hooks", "glues_ups",
+                                               "protacs_ups", "hooks_ups", "peptide_ligands", "macrocycle_ligands")}
+    assert sizes == {"glues": 3_476, "bivalent_molecules": 457, "hooks": 1_146, "glues_ups": 217,
+                     "protacs_ups": 106, "hooks_ups": 84, "peptide_ligands": 25, "macrocycle_ligands": 1_246}
+    assert list(_queries())[:8] == list(sizes)
+    glue_sizes = pd.Series([r["size_class"] for r in _query(con, "glues")]).value_counts().to_dict()
+    assert glue_sizes["small + large"] == 200
+
+    # Table 1 of the manuscript, as the query computes it
+    table1 = {r["stage"].split(" (")[0]: (r["entries"], r["subset_rows"], r["bound_molecules"],
+                                         r["ups_entries"], r["ups_systems"])
+              for r in _query(con, "table1_funnel_and_subsets")}
+    assert table1 == {
+        "Step 1, candidates": (75_233, None, None, None, None),
+        "Step 2/2b, metadata and assembly": (13_757, None, None, None, None),
+        "Step 4, instance-validated": (11_121, None, 114_054, None, None),
+        ">= 2 contacting residues per protein": (7_822, None, None, None, None),
+        "Small glues": (2_746, 2_746, 9_155, 170, None),
+        "Large glues": (930, 930, 3_511, 47, None),
+        "Molecular glue": (3_476, 3_676, 12_666, 217, 72),
+        "Bivalent": (457, 457, 898, 106, 31),
+        "Molecular hooks": (1_146, 1_146, 2_860, 84, 29),
+        "Peptide": (25, 25, 25, 0, None),
+        "UPS reference set": (None, 407, None, 402, 115),
+    }
+    # Table 2: entries decided per rule
+    table2 = {(r["moa_basis"], r["rule"]): r["entries"] for r in _query(con, "table2_moa_rules")}
+    assert table2 == {("atom_geometry", "G1"): 7_806, ("atom_geometry", "G2"): 653, ("atom_geometry", "G3"): 1_939,
+                      ("atom_geometry", "B1"): 183, ("atom_geometry", "B2"): 100, ("atom_geometry", "B3"): 283,
+                      ("secondary_evidence", ""): 17, ("inconclusive", ""): 85, ("no_ligand_atoms", ""): 55}
+    # layers (dataset_numbers.md §4a): entries, only, molecules, compounds
+    layers = {r["layer"]: (r["entries"], r["entries_only"], r["molecules"], r["compounds"])
+              for r in _query(con, "proximity_layers")}
+    assert layers == {"designed": (3_514, 2_575, 9_682, 2_319), "endogenous": (5_387, 3_809, 80_334, 533),
+                      "additive": (772, 67, 4_382, 48), "recurrent": (3_734, 2_616, 19_656, 100)}
     vhl_cdo1 = {r["pdb_id"] for r in _query(con, "system_structures", system_pair="P40337|Q16878")}
     assert "8vl9" in vhl_cdo1
     # either order, and stray spaces, find the same system

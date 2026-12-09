@@ -7,6 +7,8 @@ release: this script only reads a build's ``outputs/`` and writes flat tables.
     bound_molecules  bound_molecule_moa as is: one row per bridging bound molecule
     compounds        one row per bridging CCD: summary, scope verdict, class, layer
     systems          one row per cluster key of cluster_stats.e3_target_pair_key
+    subset_rows      the ten deposited subset files: one row per (subset, entry), holding
+                     only that subset's molecules and the call re-derived from them
     build            one row: SNAPSHOT.json, the DOIs, and the SHA-256 of every input
 
 Nested columns (residues, PISA, conservation), compound_interactions and
@@ -72,12 +74,13 @@ SCHEMA = {
     "compounds": (["ccd_code"], {}),
     "systems": (["system_pair"], {}),
     "build": ([], {}),
+    "subset_rows": (["subset", "pdb_id"], {"pdb_id": "entries"}),
 }
 FTS = {
     "entries": ["pdb_id", "title", "uniprot_accessions", "uniprot_names", "bridging_ccds"],
     "compounds": ["ccd_code", "compound_name", "inchikey", "chembl_id", "drugbank_id"],
 }
-INDEXES = {"bound_molecules": ["ccd_code"], "entries": ["system_pair"]}
+INDEXES = {"bound_molecules": ["ccd_code"], "entries": ["system_pair"], "subset_rows": ["pdb_id"]}
 
 RCSB_ENTRY = "https://www.rcsb.org/structure/{}"
 PDBE_ENTRY = "https://www.ebi.ac.uk/pdbe/entry/pdb/{}"
@@ -201,6 +204,38 @@ def build_compounds(summary: pd.DataFrame, verdicts: pd.DataFrame, classes: pd.D
     return out
 
 
+SUBSET_MODALITY = {"small_glues": "glue", "large_glues": "glue", "bivalent": "bivalent",
+                   "protac": "bivalent", "mhook": "hook", "peptide": "peptide"}
+
+
+def build_subset_rows(frames: dict[str, pd.DataFrame], bm: pd.DataFrame) -> pd.DataFrame:
+    """The deposited subset rows, flat: each row's own molecules and the call re-derived from
+    them, which no other table carries (``entries`` has the entry-level call)."""
+    rule = bm.set_index(["pdb_id", "bm_id"])["moa_rule"]
+    parts = []
+    for flag, f in frames.items():
+        name = flag[3:]  # in_small_glues_ups -> small_glues_ups
+        parts.append(pd.DataFrame({
+            "subset": name,
+            "modality": SUBSET_MODALITY[name.removesuffix("_ups")],
+            "ups": name.endswith("_ups"),
+            "pdb_id": f["pdb_id"].values,
+            "n_molecules": f["subset_bm_ids"].map(len).values,
+            "subset_bm_ids": f["subset_bm_ids"].map(lambda v: _join(map(str, v))).values,
+            "subset_ccd_codes": f["subset_ccd_codes"].map(lambda v: _join(map(str, v))).values,
+            "subset_moa_calls": f["subset_moa_calls"].map(lambda v: _join(map(str, v))).values,
+            "moa_call": f["moa_call"].values,
+            "moa_basis": f["moa_basis"].values,
+            "moa_bm_id": f["moa_bm_id"].values,
+            "moa_ccd_code": f["moa_ccd_code"].values,
+            "size_excluded_bivalency": f["size_excluded_bivalency"].values,
+        }))
+    out = pd.concat(parts, ignore_index=True)
+    out.insert(out.columns.get_loc("moa_bm_id"), "moa_rule",
+               [rule.get((p, b)) for p, b in zip(out["pdb_id"], out["moa_bm_id"])])
+    return out
+
+
 def build_systems(entries: pd.DataFrame) -> pd.DataFrame:
     """One row per cluster key, with entry counts per subset.
 
@@ -265,7 +300,8 @@ def build_tables(src: str | Path) -> dict[str, pd.DataFrame]:
     bm = pd.read_pickle(src / "bound_molecule_moa.pkl")
     verdicts = pd.read_pickle(src / "compound_designed_chemistry.pkl")
     pisa = pd.read_pickle(src / "df_final_with_pisa.pkl")[["pdb_id", "pisa_mechanism_call", "pisa_data"]]
-    subsets = {flag: set(pd.read_pickle(src / f)["pdb_id"]) for flag, f in SUBSET_FILES.items()}
+    frames = {flag: pd.read_pickle(src / f) for flag, f in SUBSET_FILES.items()}
+    subsets = {flag: set(f["pdb_id"]) for flag, f in frames.items()}
 
     entries = build_entries(df, pisa, bm, subsets, pl.layer_table(verdicts))
     tables = {
@@ -274,6 +310,7 @@ def build_tables(src: str | Path) -> dict[str, pd.DataFrame]:
         "compounds": build_compounds(pd.read_pickle(src / "compound_summary.pkl"), verdicts,
                                      pd.read_pickle(src / "compound_ligand_class.pkl"), bm),
         "systems": build_systems(entries),
+        "subset_rows": build_subset_rows(frames, bm),
         "build": build_build(snapshot, {f: _sha256(src / f) for f in SOURCE_FILES}),
     }
     check_tables(tables, snapshot)
@@ -324,9 +361,11 @@ def write_sqlite(tables: dict[str, pd.DataFrame], path: str | Path) -> Path:
             con.execute(f'CREATE TABLE "{name}" ({", ".join(cols)})')
             t.to_sql(name, con, if_exists="append", index=False)
         for name, cols in INDEXES.items():
-            for c in cols:
+            for c in cols if name in tables else []:
                 con.execute(f'CREATE INDEX "idx_{name}_{c}" ON "{name}"("{c}")')
         for name, cols in FTS.items():
+            if name not in tables:
+                continue
             q = ", ".join(f'"{c}"' for c in cols)
             con.execute(f'CREATE VIRTUAL TABLE "{name}_fts" USING fts5({q}, content="{name}")')
             con.execute(f'INSERT INTO "{name}_fts"(rowid, {q}) SELECT rowid, {q} FROM "{name}"')

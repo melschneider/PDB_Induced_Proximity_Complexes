@@ -15,9 +15,15 @@ code is a new build, not a new version.
 and Parquet: tables `entries`, `bound_molecules`, `compounds`, `systems` and `build`, flat columns only.
 `browser/metadata.yml` gives the Datasette (0.65.6) landing text, column descriptions and seven canned queries. The
 browser is a view of the v1.3.0 data deposit and changes no number; the export run on the unpacked deposit matches
-`outputs/` byte for byte on all 17 inputs. 8 new tests (`tests/test_export_browser.py`) check the database against
+`outputs/` byte for byte on all 17 inputs. 9 new tests (`tests/test_export_browser.py`) check the database against
 Table 1 of the manuscript and `dataset_numbers.md`, including every filter link on a query page. New dependency `pyarrow`; `pyyaml` as a dev dependency.
 `assumptions.md` §46.
+
+The browser lists the six modality subsets first (glues, bivalent molecules, hooks and their UPS-filtered sets,
+read from the new table `subset_rows`, the deposited subset files as one table), then peptides and macrocycles as
+bridging molecules, then queries that reproduce Table 1, Table 2 and the layer counts of Figure 7. The landing page
+links each main result of the paper to the query that shows it and points to the full tables and the executed
+notebooks of the deposit.
 
 ## v1.3.1 — 2026-12-04
 
